@@ -96,6 +96,8 @@ class App:
         self.watcher = SystemWatcher(idle_after_s=float(cfg.get("sleep_after_s") or 300))
         self.buddy = Buddy(w, self.watcher, cfg)
         self.mirror = AppMirror(self)                 # Claude Code sessions in the desktop app, through its hooks
+        self.window.clone_clicked.connect(self.mirror.show)
+        self.runner.finished.connect(lambda _res: self.mirror.refresh())     # after _on_finished: the clones stay, the bubble is the result's
         self._app_sid = ""                            # the app session whose answer the bubble shows
         self.watcher.start()
         QTimer.singleShot(4000, self._check_claude)
@@ -178,6 +180,7 @@ class App:
         self._allow_all = False
         self._pending.clear()
         self.window.show_status("Starting Claude…")
+        self.mirror.refresh()                       # app sessions step aside: clones only, while this runs
         self._current_prompt = text
         prompt = text or ("Look at the copied text and do what seems intended." if clip
                           else "Look at the attached files and do what seems intended.")
@@ -365,12 +368,17 @@ class App:
                 self.window._answer(bool(cmd.get("allow", True)))
             elif action == "open_app":
                 self.open_in_app()
+            elif action == "clone":         # as if a clone was clicked (id: the session)
+                self.mirror.show(cmd.get("id", ""))
+            elif action == "shot":          # grab the window to a PNG (path)
+                ok = self.window.grab().save(cmd.get("path", ""))
+                log.info("shot: %s -> %s", cmd.get("path"), "saved" if ok else "failed")
             elif action == "dump":
                 w = self.window
                 mask = w.mask()
-                log.info("dump: fg=%#x fullscreen=%s idle=%.0fs visible=%s mode=%s state=%s scene=%s activity=%s gx=%s win=%s sprite=%s bubble=%s bubble_visible=%s "
+                log.info("dump: fg=%#x fullscreen=%s idle=%.0fs visible=%s mode=%s state=%s scene=%s activity=%s clones=%d gx=%s win=%s sprite=%s bubble=%s bubble_visible=%s "
                          "mask_rects=%s mask_bounds=%s pixmap=%s", self.watcher._current_hwnd, self.watcher.is_fullscreen(), self.watcher.idle_seconds(), self.window.isVisible(),
-                         w.mode, w.state, w._scene, w._activity, w._gx, w.geometry(), w.sprite.geometry(), w.bubble.geometry(),
+                         w.mode, w.state, w._scene, w._activity, w.clones.count(), w._gx, w.geometry(), w.sprite.geometry(), w.bubble.geometry(),
                          w.bubble.isVisible(), mask.rectCount(), mask.boundingRect(),
                          w.sprite.pixmap().size() if w.sprite.pixmap() else None)
 

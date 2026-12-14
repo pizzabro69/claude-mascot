@@ -116,7 +116,8 @@ class AppMirror(QObject):
         now = time.monotonic()
         s = self.sessions.get(sid)
         if s is None:
-            s = self.sessions[sid] = {"prompt": "", "title": "", "steps": 0, "started": now, "last": now, "transcript": "", "cwd": ""}
+            s = self.sessions[sid] = {"prompt": "", "title": "", "steps": 0, "started": now, "last": now, "transcript": "", "cwd": "",
+                                      "busy": False, "status": "", "activity": "think", "waiting": False}
         s["last"] = now
         if ev.get("transcript_path"):
             s["transcript"] = str(ev["transcript_path"])
@@ -153,19 +154,23 @@ class AppMirror(QObject):
             log.info("app session %s: ended (%s)", sid[:8], ev.get("reason") or "?")
             self.sessions.pop(sid, None)
             self._release(sid)
+        self.refresh()
 
     # -- the bubble ------------------------------------------------------------------
 
     def _status(self, sid: str, text: str, activity: str, waiting: bool = False) -> None:
+        s = self.sessions[sid]
+        s.update(busy=True, status=text, activity=activity, waiting=waiting)
         if not self._free():
             return
         self._shown = sid
-        self.window.show_status(text)
+        self.window.show_status(text, owner=sid)
         self.window.set_activity(activity)
         if waiting:
             self.window.set_state("waiting")
 
     def _finish(self, sid: str, s: dict, text: str, meta: str) -> None:
+        s.update(busy=False, waiting=False)
         text = text.strip()
         if not text:
             self._release(sid)
@@ -191,10 +196,47 @@ class AppMirror(QObject):
         if w.mode == "status" and not self.app.runner.busy():
             w.hide_bubble()
             w.set_state("idle")
+        self.refresh()
+
+    # -- several at once ---------------------------------------------------------------
+
+    @staticmethod
+    def label(s: dict) -> str:
+        what = s.get("title") or s.get("prompt") or ""
+        return _short(what, 48) if what else "another session"
+
+    def refresh(self) -> None:
+        """Every busy session the mascot is not acting out itself gets a clone and a line in the bubble."""
+        primary = None if self.app.runner.busy() else self._shown
+        clones, lines = [], []
+        for sid, s in self.sessions.items():
+            if not s["busy"] or sid == primary:
+                continue
+            clones.append((sid, s["activity"], s["waiting"], f"{self.label(s)}\n{s['status']}"))
+            lines.append(f"•  {self.label(s)}  ·  {s['status']}")
+        self.window.set_clones(clones)
+        self.window.set_others(lines)
+
+    def show(self, sid: str) -> None:
+        """A clone was clicked: the bubble follows that session from now on."""
+        s = self.sessions.get(sid)
+        if s is None or not s["busy"] or self.app.runner.busy():
+            return
+        w = self.window
+        if w.mode not in (None, "say", "status"):
+            return
+        self._shown = sid
+        w.show_status(s["status"] or "In the app: working…", owner=sid)
+        w.set_activity(s["activity"])
+        w.set_state("waiting" if s["waiting"] else "working")
+        self.refresh()
 
     def _forget_stale(self) -> None:
         now = time.monotonic()
-        for sid in [k for k, v in self.sessions.items() if now - v["last"] > STALE_S]:
+        stale = [k for k, v in self.sessions.items() if now - v["last"] > STALE_S]
+        for sid in stale:
             log.info("app session %s: no news for %d min, forgetting it", sid[:8], STALE_S // 60)
             self.sessions.pop(sid, None)
             self._release(sid)
+        if stale:
+            self.refresh()

@@ -20,13 +20,13 @@ import random
 import time
 from dataclasses import replace
 
-from PySide6.QtCore import QPoint, QRect, QRectF, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainterPath, QPalette, QRegion
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLayout,
                                QLineEdit, QMenu, QPushButton, QTextBrowser, QVBoxLayout,
-                               QWidget)
+                               QWidget, QToolTip)
 
-from . import config, holidays, scenes, sprites
+from . import config, holidays, minis, scenes, sprites
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +45,7 @@ QLabel#hint { color: #8A8A8E; font-size: 8.5pt; }
 QLabel#detail { color: #C9C9CE; font-family: 'Cascadia Mono', 'Consolas'; font-size: 9pt; }
 QLabel#error { color: #FFA394; }
 QLabel#say { color: #F2F2F2; font-size: 10pt; }
+QLabel#others { color: #B0B0B4; font-size: 9pt; }
 QLineEdit { background: transparent; border: none; color: #F2F2F2; font-family: 'Segoe UI';
             font-size: 11.5pt; selection-background-color: #D97757; }
 QPushButton { background: rgba(255, 255, 255, 18); border: none; border-radius: 8px; color: #ECECEC;
@@ -154,7 +155,116 @@ class SpriteLabel(QLabel):
         self.hovered.emit(False)
 
 
+class CloneStrip(QLabel):
+    """The mini clones in a row next to the mascot: one per other session that is working."""
+    changed = Signal()              # how many clones stand there changed
+    clicked = Signal(str)           # a clone was clicked: its session id
+
+    def __init__(self, scale: int, parent=None):
+        super().__init__(parent)
+        self.scale = scale
+        self._items: list[dict] = []
+        self._shown: tuple = ()
+        self._blink_at = 0.0
+        self._timer = QTimer(self)
+        self._timer.setInterval(100)
+        self._timer.timeout.connect(self._tick)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(0, sprites.H * scale)
+        self.hide()
+
+    def set_items(self, items: list[tuple[str, str, bool, str]]) -> None:
+        """(session id, activity, waiting, tooltip) per clone; new ones pop in, missing ones puff away."""
+        now = time.monotonic()
+        by_id = {it["id"]: it for it in self._items}
+        keep = set()
+        for sid, kind, waiting, tip in items:
+            keep.add(sid)
+            it = by_id.get(sid)
+            if it is None:
+                self._items.append({"id": sid, "kind": kind, "waiting": waiting, "tip": tip, "born": now, "dying": None})
+            else:
+                it.update(kind=kind, waiting=waiting, tip=tip)
+                if it["dying"] is not None:           # it came back before the puff was done
+                    it["dying"], it["born"] = None, now
+        for it in self._items:
+            if it["id"] not in keep and it["dying"] is None:
+                it["dying"] = now
+        if self._items and not self._timer.isActive():
+            self._timer.start()
+        self._tick()
+
+    def count(self) -> int:
+        return sum(1 for it in self._items if it["dying"] is None)
+
+    def _tick(self) -> None:
+        now = time.monotonic()
+        ms = now * 1000
+        if now >= self._blink_at:                     # all the clones blink together now and then
+            self._blink_at = now + random.uniform(2.5, 5.0)
+        blinking = self._blink_at - now > 2.35 and self._blink_at - now < 2.5
+        alt = int(ms / 450) % 2 == 1
+        frames: list[minis.Mini] = []
+        live: list[dict] = []
+        before = self.count()
+        for it in self._items:
+            if it["dying"] is not None:
+                f = minis.pop_out(ms - it["dying"] * 1000)
+                if f is None:
+                    continue                          # gone
+            else:
+                f = minis.pop_in(ms - it["born"] * 1000) or minis.Mini(
+                    "waiting" if it["waiting"] else it["kind"], alt=alt, blink=blinking)
+            frames.append(f)
+            live.append(it)
+        self._items = live
+        shown = tuple(frames)
+        if shown != self._shown:
+            self._shown = shown
+            if shown:
+                dpr = self.devicePixelRatioF()
+                pix = minis.render(shown, max(1, round(self.scale * dpr)))
+                pix.setDevicePixelRatio(dpr)
+                self.setPixmap(pix)
+                self.setFixedWidth(minis.MW * len(shown) * self.scale)
+                self.show()
+            else:
+                self.clear()
+                self.setFixedWidth(0)
+                self.hide()
+                self._timer.stop()
+        if self.count() != before or (not shown and before) or len(shown) != len(self._shown):
+            self.changed.emit()
+
+    def rects(self) -> list[QRect]:
+        """Where each clone is drawn, in this label's coordinates (for the window's mask)."""
+        cs = self.scale
+        return [QRect(i * minis.MW * cs, (minis.TOP - 5) * cs, minis.MW * cs, (sprites.SHADOW_ROW + 1 - minis.TOP + 5) * cs)
+                for i in range(len(self._shown))]
+
+    def _slot(self, x: int) -> dict | None:
+        i = x // (minis.MW * self.scale)
+        live = [it for it in self._items]
+        return live[i] if 0 <= i < len(live) else None
+
+    def mouseReleaseEvent(self, e):
+        it = self._slot(int(e.position().x()))
+        if e.button() == Qt.LeftButton and it is not None and it["dying"] is None:
+            self.clicked.emit(it["id"])
+
+    def event(self, e):
+        if e.type() == QEvent.ToolTip:
+            it = self._slot(int(e.pos().x()))
+            if it is not None:
+                QToolTip.showText(e.globalPos(), it["tip"], self)
+            else:
+                QToolTip.hideText()
+            return True
+        return super().event(e)
+
+
 class MascotWindow(QWidget):
+    clone_clicked = Signal(str)              # a mini clone was clicked: that session's id
     submitted = Signal(str, list, str)       # prompt, attached files, copied text to include ("" if none)
     permission_answered = Signal(bool, bool)  # allow, allow everything for this task
     followup_requested = Signal()
@@ -189,6 +299,7 @@ class MascotWindow(QWidget):
         self._clip_attached = False
         self._task_started = time.monotonic()
         self._steps = 0
+        self._status_owner = "own"   # whose task the status counts: the own run, or an app session's id
         self._status_at = 0.0   # when the status text last changed
 
         # animation engine
@@ -201,6 +312,8 @@ class MascotWindow(QWidget):
         self._gaze = (0, 0)
         self._look: tuple | None = None
         self._look_until = 0.0
+        self._glance_until = 0.0          # the mascot glances at its clones now and then
+        self._others = ""
         self._hover = False
         self._woke = False
         self._clicks: list[float] = []
@@ -290,6 +403,7 @@ class MascotWindow(QWidget):
         # status
         self.status_label = QLabel()
         self.status_label.setWordWrap(True)
+        self.status_others = QLabel(objectName="others")      # one line per other session working meanwhile
         self.status_meta = QLabel(objectName="hint")
 
         # permission
@@ -351,7 +465,7 @@ class MascotWindow(QWidget):
         self.say_btn.clicked.connect(self._say_clicked)
         sl.addWidget(self.say_btn)
 
-        for w in (self.input_row, self.files_label, self.input_foot, self.status_label, self.status_meta,
+        for w in (self.input_row, self.files_label, self.input_foot, self.status_label, self.status_others, self.status_meta,
                   self.perm_box, self.result_view, self.result_row, self.error_label, self.say_label, self.say_row):
             bl.addWidget(w)
         root.addWidget(self.bubble, 0, Qt.AlignRight)
@@ -373,7 +487,19 @@ class MascotWindow(QWidget):
                                  "font: bold 9pt 'Segoe UI';")
         self._place_badge()
         self.badge.hide()
-        root.addWidget(self.sprite, 0, Qt.AlignRight)
+        self.clones = CloneStrip(self.scale)
+        self.clones.changed.connect(self._clones_changed)
+        self.clones.clicked.connect(self.clone_clicked)
+        self.row = QWidget()
+        rl = QHBoxLayout(self.row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(self.scale)                       # a cell of air between the mascot's props and the clones
+        rl.addWidget(self.clones, 0, Qt.AlignBottom)
+        rl.addWidget(self.sprite, 0, Qt.AlignBottom)
+        root.addWidget(self.row, 0, Qt.AlignRight)
+        self._glance_timer = QTimer(self)
+        self._glance_timer.setInterval(7000)
+        self._glance_timer.timeout.connect(self._glance_at_clones)
 
         self._set_mode(None)
         self.set_state("idle")
@@ -452,9 +578,15 @@ class MascotWindow(QWidget):
             al = Qt.AlignLeft if align_left else Qt.AlignRight
             lay = self.layout()
             lay.setAlignment(self.bubble, al)
-            lay.setAlignment(self.sprite, al)
+            lay.setAlignment(self.row, al)
+            rl = self.row.layout()
+            rl.removeWidget(self.clones)
+            rl.insertWidget(1 if align_left else 0, self.clones, 0, Qt.AlignBottom)   # clones on the inner side
             lay.activate()
-        self.move(self._gx - self.sprite.x(), a.y() - self.height())
+        self.move(self._gx - self._sprite_pos().x(), a.y() - self.height())
+
+    def _sprite_pos(self) -> QPoint:
+        return self.sprite.mapTo(self, QPoint(0, 0))
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -474,10 +606,14 @@ class MascotWindow(QWidget):
         region = QRegion()
         for r, c, nr, nc in sprites.hit_rects(frame):
             region |= QRegion(QRectF(ox + c * cs, oy + r * cs, nc * cs, nr * cs).toAlignedRect().adjusted(-1, -1, 1, 1))
-        return region.translated(self.sprite.pos())
+        return region.translated(self._sprite_pos())
 
     def _update_mask(self) -> None:
         region = self._sprite_region()
+        if self.clones.isVisible():
+            at = self.clones.mapTo(self, QPoint(0, 0))
+            for r in self.clones.rects():
+                region |= QRegion(r.translated(at))
         if self.bubble.isVisible():
             path = QPainterPath()
             path.addRoundedRect(self.bubble.geometry(), RADIUS, RADIUS)
@@ -499,7 +635,7 @@ class MascotWindow(QWidget):
     def _set_mode(self, mode: str | None) -> None:
         show = {
             "input": (self.input_row, self.input_foot),
-            "status": (self.status_label, self.status_meta),
+            "status": (self.status_label, self.status_others, self.status_meta),
             "permission": (self.perm_box,),
             "result": (self.result_view, self.result_row),
             "error": (self.error_label,),
@@ -510,6 +646,7 @@ class MascotWindow(QWidget):
             for w in widgets:
                 w.setVisible(w in visible)
         self.say_row.setVisible(mode == "say" and self._say_action is not None)
+        self.status_others.setVisible(mode == "status" and bool(self._others))
         self.mode = mode
         self._update_files_label()
         self.bubble.setFixedWidth(RESULT_W if mode == "result" else SAY_W if mode == "say" else BUBBLE_W)
@@ -550,12 +687,13 @@ class MascotWindow(QWidget):
         self.edit.setFocus(Qt.OtherFocusReason)
         self.edit.selectAll()
 
-    def show_status(self, text: str) -> None:
+    def show_status(self, text: str, owner: str = "own") -> None:
         self._ensure_shown()
-        if self.state not in ("working", "waiting"):
+        if self.state not in ("working", "waiting") or owner != self._status_owner:
             self._task_started = time.monotonic()
             self._steps = 0
             self._activity = ""      # the generic typing loop until Claude's first tool call
+        self._status_owner = owner
         self._steps += 1
         self.status_label.setText(text)
         self._status_at = time.monotonic()
@@ -563,6 +701,44 @@ class MascotWindow(QWidget):
         if self.mode != "permission":
             self._set_mode("status")
         self.set_state("working")
+
+    def set_others(self, lines: list[str]) -> None:
+        """What the other sessions are doing, one line each under the status (empty: none)."""
+        fm = self.status_others.fontMetrics()
+        width = BUBBLE_W - 40
+        text = "\n".join(fm.elidedText(line, Qt.TextElideMode.ElideRight, width) for line in lines)
+        if text == self._others:
+            return
+        self._others = text
+        self.status_others.setText(text)
+        self.status_others.setVisible(self.mode == "status" and bool(text))
+        self._refresh_geometry()
+        QTimer.singleShot(0, self._refresh_geometry)
+
+    def set_clones(self, items: list[tuple[str, str, bool, str]]) -> None:
+        """A mini clone per other session that is working: (session id, activity, waiting, tooltip)."""
+        self.clones.set_items(items)
+
+    def _clones_changed(self) -> None:
+        if self.clones.count():
+            if not self._glance_timer.isActive():
+                self._glance_timer.start()
+                QTimer.singleShot(600, self._glance_at_clones)
+            if self.state in ("idle", "working") and self._hold is None and not self._vanishing and not self._queue:
+                self.play("perk")                              # someone new arrived
+        else:
+            self._glance_timer.stop()
+        self._refresh_geometry()
+        QTimer.singleShot(0, self._refresh_geometry)
+
+    def _glance_at_clones(self) -> None:
+        if not self.clones.count() or self.state not in ("idle", "working") or self._hold is not None:
+            return
+        self._glance_until = time.monotonic() + 0.9
+        f = self._current
+        if f is not None:
+            self._paint(f)
+        QTimer.singleShot(950, lambda: self._current is not None and self._paint(self._current))
 
     def _update_status_meta(self) -> None:
         now = time.monotonic()
@@ -1007,6 +1183,8 @@ class MascotWindow(QWidget):
         if (time.monotonic() < self._typing_until and self.state == "idle" and self.mode is None and self._hold is None
                 and frame.arms == "none" and frame.body == "normal" and not self._vanishing):   # typing along
             frame = replace(frame, arms="type_a" if int(time.monotonic() * 8) % 2 else "type_b", gaze=(0, 1), track=False)
+        if time.monotonic() < self._glance_until and self.clones.count() and not self._vanishing:
+            frame = replace(frame, gaze=(1 if self._align_left else -1, 0), track=False)   # a look at the clones
         if self._hat and self._scene not in holidays.HATLESS_SCENES and not self._vanishing:
             frame = replace(frame, extras=tuple(frame.extras) + holidays.hat_cells(self._hat, frame))
         elif self._holiday and not self._vanishing:

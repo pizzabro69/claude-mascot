@@ -105,10 +105,15 @@ Claude Code never waits for it. From the next session on:
   conversation appears there without a click (`open_in_app: "never"` turns that
   off; it waits while you play, are in a call, or a fullscreen window is on).
 
-The mascot's own tasks come first: while one runs, or its answer is showing, app
-sessions are only followed in the background. Several app sessions at once: the
-bubble follows whichever spoke last. *Unlink from the Claude app* takes the hooks
-out again; nothing else in the settings file is touched.
+**Several at once.** The mascot acts out one session: its own task, or the app
+session that spoke last. Every other session that is working meanwhile gets a
+half-size clone beside it, with its own tiny prop for what that session is doing
+(a terminal, a paper, a magnifier, a waving arm with a *!* when it needs your
+OK). Clones pop in when a session starts and puff away when it ends; the big
+one glances over now and then. The bubble lists what each of them is doing under
+its own status line, hovering a clone tells you which session it is, and clicking
+one makes the bubble follow that session. *Unlink from the Claude app* takes the
+hooks out again; nothing else in the settings file is touched.
 
 ## A buddy, not a widget
 
@@ -212,7 +217,7 @@ Debug actions poke the running instance: `--ui '<json>'` with `{"action": ...}` 
 `services`, `holiday` (`name`, `hat`), `away` (`on`), `stash` (`prompt`, `ok`,
 `text`, `meta`), `click`, `app` (`event`: a Claude Code hook payload), `state`
 (`state`), `status`, `result`, `error`, `permission`, `answer` (`allow`), `hide`,
-`open_app`, `dump`.
+`open_app`, `clone` (`id`), `shot` (`path`: saves a PNG of the mascot and its bubble), `dump`.
 
 ## Build
 
@@ -229,6 +234,7 @@ build.ps1 / mascot.spec   PyInstaller build
 mascot/app.py             wiring: tray, hotkey, runner, bridge, watcher, buddy, control pipe
 mascot/window.py          the sprite window: animation engine, bubble modes, reactions
 mascot/sprites.py         pixel frames, loops, clips and the activity props
+mascot/minis.py           the mini clones for the other sessions working at the same time
 mascot/scenes*.py         situational scenes: media, apps, time of day
 mascot/holidays.py        which hat on which day
 mascot/buddy.py           personality: scenes, greetings, game lines, battery, wandering, error radar, service alerts
