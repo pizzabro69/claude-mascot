@@ -158,6 +158,7 @@ class ClaudeRunner(QObject):
         for key in env.keys():
             if key.upper().startswith("CLAUDE"):
                 env.remove(key)
+        env.insert("CLAUDE_MASCOT_OWN", "1")     # hook.py skips the mascot's own runs: their stream is followed here
         cwd = cfg.get("cwd") or ""
         if not os.path.isdir(cwd):
             cwd = os.path.expanduser("~")

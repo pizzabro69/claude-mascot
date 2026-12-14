@@ -81,14 +81,21 @@ class ControlServer(QObject):
         if not self._server.listen(PIPE_NAME):
             raise RuntimeError("control pipe busy: " + self._server.errorString())
         self._server.newConnection.connect(self._accept)
+        self._bufs: dict[QLocalSocket, bytes] = {}
 
     def _accept(self) -> None:
         while self._server.hasPendingConnections():
             sock = self._server.nextPendingConnection()
+            self._bufs[sock] = b""
             sock.readyRead.connect(lambda s=sock: self._read(s))
+            sock.disconnected.connect(lambda s=sock: self._bufs.pop(s, None))
 
     def _read(self, sock: QLocalSocket) -> None:
-        data = bytes(sock.readAll())
+        data = self._bufs.get(sock, b"") + bytes(sock.readAll())
+        if b"\n" not in data:                     # the rest of the line is still on its way
+            self._bufs[sock] = data
+            return
+        self._bufs[sock] = b""
         for line in data.split(b"\n"):
             if not line.strip():
                 continue

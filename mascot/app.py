@@ -11,13 +11,14 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import config, sprites
+from . import config, hook, sprites
+from .appsync import AppMirror
 from .bridge import ControlServer, PermissionBridge, send_control
 from .buddy import Buddy
 from .hotkey import HotkeyListener
 from .runner import ClaudeRunner, describe_input
-from .watchers import SystemWatcher
-from .window import MascotWindow
+from .watchers import SystemWatcher, _visible_windows
+from .window import MascotWindow, _force_foreground
 
 log = logging.getLogger("mascot")
 
@@ -81,6 +82,7 @@ class App:
         self._toggle_action = menu.addAction("Hide mascot", self._toggle_visible)
         menu.addAction("Open log folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(config.LOG_DIR)))
         menu.addAction("Edit settings file", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(config.CONFIG_PATH)))
+        self._link_action = menu.addAction("Link with the Claude app", self._toggle_link)
         menu.addSeparator()
         menu.addAction("Quit", qapp.quit)
         menu.aboutToShow.connect(self._sync_toggle_label)   # the hotkey hold toggles too
@@ -93,8 +95,11 @@ class App:
         w.show_mascot()
         self.watcher = SystemWatcher(idle_after_s=float(cfg.get("sleep_after_s") or 300))
         self.buddy = Buddy(w, self.watcher, cfg)
+        self.mirror = AppMirror(self)                 # Claude Code sessions in the desktop app, through its hooks
+        self._app_sid = ""                            # the app session whose answer the bubble shows
         self.watcher.start()
         QTimer.singleShot(4000, self._check_claude)
+        QTimer.singleShot(12000, self._offer_link)
         log.info("mascot up; permission bridge on port %s", self.bridge.port)
 
     def edit_config_requested_fallback(self) -> None:
@@ -118,6 +123,49 @@ class App:
         self.window.play("worry")
         self.window.say("I can't find Claude Code. Install it (claude.ai/code), log in once with `claude`, then restart me "
                         "or set claude_path in the settings.", 30000, action="Open settings", on_action=self.edit_config_requested_fallback)
+
+    # -- the Claude desktop app ----------------------------------------------
+
+    def _offer_link(self) -> None:
+        """Once: suggest following the desktop app too."""
+        marker = os.path.join(config.DATA_DIR, "link-offered")
+        if os.path.exists(marker) or hook.installed() or not os.path.exists(self.cfg.get("claude_path") or ""):
+            return
+        try:
+            open(marker, "w").close()
+        except OSError:
+            pass
+        self.window.say("Shall I follow what Claude does in the desktop app too? Its hooks would tell me.", 20000,
+                        action="Link it", on_action=self._toggle_link)
+
+    def _toggle_link(self) -> None:
+        try:
+            if hook.installed():
+                hook.remove()
+                log.info("hooks removed from %s", hook.SETTINGS_PATH)
+                self.window.say("Unlinked from the Claude app.", 6000)
+            else:
+                cmd = hook.install()
+                log.info("hooks installed in %s: %s", hook.SETTINGS_PATH, cmd)
+                self.window.say("Linked with the Claude app: what Claude does there shows up here, from its next session on.", 10000)
+        except (OSError, ValueError) as exc:
+            log.error("hooks: %s", exc)
+            self.window.show_error(f"Couldn't change {hook.SETTINGS_PATH}: {exc}")
+        self._sync_toggle_label()
+
+    def show_app_result(self, sid: str, text: str, meta: str) -> None:
+        """The answer of a turn Claude did in the app, with a button that shows the app."""
+        self._app_sid = sid
+        self.window.show_result(text, meta, source="app")
+
+    def _focus_claude_app(self, sid: str) -> None:
+        for win in _visible_windows(os.getpid()):
+            if os.path.basename(str(win.get("exe") or "")).lower() == "claude.exe":
+                log.info("bringing the Claude app to the front")
+                _force_foreground(int(win["hwnd"]))
+                return
+        log.info("no Claude app window found; opening session %s by deep link", sid)
+        QDesktopServices.openUrl(QUrl(f"claude://resume?session={sid}"))
 
     # -- tasks ---------------------------------------------------------------
 
@@ -171,6 +219,8 @@ class App:
             self.window.set_state("idle")
         elif ok:
             self.window.show_result(text, meta)
+            if self.cfg.get("open_in_app") == "done" and self.buddy.focus_ok():
+                QTimer.singleShot(400, self.open_in_app)   # the conversation appears in the app without a click
         else:
             self.window.show_error(text)
 
@@ -212,6 +262,10 @@ class App:
 
     def open_in_app(self) -> None:
         """Hand the last task's session to the Claude desktop app through its resume deep link."""
+        if self.window.mode == "result" and self.window.result_source == "app":
+            self._focus_claude_app(self._app_sid)    # the app already has this one: just show it
+            self.window.back_to_idle()
+            return
         if not self.last_session:
             return
         log.info("opening session %s in the desktop app", self.last_session)
@@ -230,6 +284,7 @@ class App:
 
     def _sync_toggle_label(self) -> None:
         self._toggle_action.setText("Hide mascot" if self.window.isVisible() else "Show mascot")
+        self._link_action.setText("Unlink from the Claude app" if hook.installed() else "Link with the Claude app")
 
     def _tray_activated(self, reason) -> None:
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
@@ -243,9 +298,14 @@ class App:
             self.start_task(cmd.get("text") or "", cmd.get("files") or [])
         elif kind == "quit":
             self.qapp.quit()
+        elif kind == "app":  # a Claude Code hook event, forwarded by hook.py
+            if self.cfg.get("mirror_app", True):
+                self.mirror.on_event(cmd.get("event") or {})
         elif kind == "ui":   # debugging aid: drive the bubble without a task
             action = cmd.get("action")
-            if action == "status":
+            if action == "app":         # as if Claude Code sent this hook event (event: the hook's JSON)
+                self.mirror.on_event(cmd.get("event") or {})
+            elif action == "status":
                 self.window.show_status(cmd.get("text", ""))
             elif action == "result":
                 self.window.show_result(cmd.get("text", ""), cmd.get("meta", ""))
@@ -335,6 +395,15 @@ def main(argv: list[str] | None = None) -> int:
     if "--permission-tool" in argv:
         from .permission_tool import main as tool_main
         return tool_main(argv)
+    if "--hook" in argv:
+        return hook.main(argv)
+    if "--install-hooks" in argv or "--remove-hooks" in argv:
+        _setup_logging()
+        if "--install-hooks" in argv:
+            print("hooks installed in", hook.SETTINGS_PATH + ":", hook.install())
+        else:
+            print("hooks removed" if hook.remove() else "no mascot hooks were installed")
+        return 0
 
     _setup_logging()
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)

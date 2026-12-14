@@ -254,6 +254,10 @@ class Buddy(QObject):
         """Watching, playing, a call, or a fullscreen window: keep still and say nothing."""
         return self._fullscreen or self._scene in ATTENTION
 
+    def focus_ok(self) -> bool:
+        """May a window be brought to the front now? Not over a game, a call, or a fullscreen window on this screen."""
+        return not self._fullscreen and self._scene not in ("gaming", "meeting")
+
     # -- scenes: what the person is doing ---------------------------------------------
 
     def _scene_for(self, exe: str, title: str) -> str | None:

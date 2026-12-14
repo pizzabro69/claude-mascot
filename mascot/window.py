@@ -179,6 +179,7 @@ class MascotWindow(QWidget):
         self.state = ""            # set_state("idle") below must see a change to paint
         self.last_result: str | None = None
         self.has_session = False
+        self.result_source = "own"
         self._files: list[str] = []
         self._history = _load_history()
         self._hist_i: int | None = None
@@ -586,9 +587,13 @@ class MascotWindow(QWidget):
         self.activateWindow()
         self.allow_btn.setFocus()
 
-    def show_result(self, text: str, meta: str = "") -> None:
+    def show_result(self, text: str, meta: str = "", source: str = "own") -> None:
+        """An answer: the mascot's own task, or one Claude did in the app (source "app")."""
         self._ensure_shown()
         self.last_result = text
+        self.result_source = source
+        self.followup_btn.setVisible(source == "own")
+        self.app_btn.setText("Open in app" if source == "own" else "Show in app")
         self.result_view.setMarkdown(text or "(no answer)")
         doc = self.result_view.document()
         doc.setTextWidth(RESULT_W - 36)
@@ -757,7 +762,7 @@ class MascotWindow(QWidget):
         menu.addAction("Ask Claude Code", self.show_input)
         follow = menu.addAction("Follow up on the last task", self.followup_requested.emit)
         follow.setEnabled(self.has_session)
-        last = menu.addAction("Show the last answer", lambda: self.show_result(self.last_result or ""))
+        last = menu.addAction("Show the last answer", lambda: self.show_result(self.last_result or "", source=self.result_source))
         last.setEnabled(bool(self.last_result))
         app = menu.addAction("Open the last task in the Claude app", self.open_in_app_requested.emit)
         app.setEnabled(self.has_session)

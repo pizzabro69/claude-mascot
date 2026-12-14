@@ -87,6 +87,29 @@ in a bubble with a button that opens the settings file.
   live in `mascot/scenes_*.py`, the hats in `mascot/holidays.py`.
   `tools\sheet.py out.png` renders a contact sheet of every loop.
 
+## Side by side with the Claude desktop app
+
+The mascot and the Claude desktop app (or Claude Code in a terminal) can work as
+one. Right-click → *Link with the Claude app* (or `--install-hooks`) adds five
+[hooks](https://docs.claude.com/en/docs/claude-code/hooks) to
+`~/.claude/settings.json`; they run the mascot's own hook client, async, so
+Claude Code never waits for it. From the next session on:
+
+- A prompt you send in the app puts the mascot to work: the bubble shows what
+  Claude is doing there, with the same props as for its own tasks.
+- When Claude in the app waits for a permission or for you, the mascot waves.
+- When the turn ends, the answer lands in the mascot's bubble too, with a *Show
+  in app* button that brings the app to the front. While you are away it goes
+  into the "while you were gone" report instead.
+- A task you start at the mascot is handed to the app when it is done, so the
+  conversation appears there without a click (`open_in_app: "never"` turns that
+  off; it waits while you play, are in a call, or a fullscreen window is on).
+
+The mascot's own tasks come first: while one runs, or its answer is showing, app
+sessions are only followed in the background. Several app sessions at once: the
+bubble follows whichever spoke last. *Unlink from the Claude app* takes the hooks
+out again; nothing else in the settings file is touched.
+
 ## A buddy, not a widget
 
 Everything below is on by default and switchable in the settings.
@@ -139,7 +162,9 @@ what you type. Window titles and program names are read locally to pick a scene;
 clipboard is read locally to offer copied text; nothing of that is sent anywhere. The
 prompt you type, files you attach and copied text you choose to attach go to Claude Code,
 which sends them to Anthropic like any Claude Code session. The service watch requests
-only the URLs you list. Logs live in `%LOCALAPPDATA%\ClaudeMascot\logs`.
+only the URLs you list. Once linked with the app, Claude Code's hook events (your
+prompt, each tool call's input, the transcript's path) travel over a local named pipe
+to the mascot and nowhere else. Logs live in `%LOCALAPPDATA%\ClaudeMascot\logs`.
 
 ## Settings
 
@@ -170,20 +195,24 @@ settings file; restart the mascot after changes.
 | `break_after_min` | stretch nudge after this long without a pause (60; 0 never) |
 | `holidays`, `birthday` | hats on holidays; `"MM-DD"` for a party hat on your birthday |
 | `services`, `services_interval_s` | sites to ping: `{"name": ..., "url": ...}` or `{"name": ..., "host": ..., "port": ...}` |
+| `mirror_app` | follow Claude Code sessions in the desktop app (once linked) |
+| `open_in_app` | `done` hands a finished mascot task to the app; `never` keeps it in the bubble |
 
 ## Command line
 
 `ClaudeMascot.exe` (or `run.pyw` from source) with `--show` opens the input bubble of
-the running instance, `--ask "text"` sends a task straight in, `--quit` stops it. A
-second start just forwards to the first instance.
+the running instance, `--ask "text"` sends a task straight in, `--quit` stops it,
+`--install-hooks` / `--remove-hooks` link or unlink it with the Claude app. A second
+start just forwards to the first instance.
 
 Debug actions poke the running instance: `--ui '<json>'` with `{"action": ...}` one of
 `press`, `hold`, `clip` (`name`), `say` (`text`), `stroll`, `home`, `here`, `screen`
 (`name`), `typing`, `activity` (`kind`), `scene` (`name`), `sleep` (`on`),
 `fullscreen` (`on`), `clipboard` (`text`), `service` (`name`, `up`, `detail`),
 `services`, `holiday` (`name`, `hat`), `away` (`on`), `stash` (`prompt`, `ok`,
-`text`, `meta`), `click`, `state` (`state`), `status`, `result`, `error`,
-`permission`, `answer` (`allow`), `hide`, `open_app`, `dump`.
+`text`, `meta`), `click`, `app` (`event`: a Claude Code hook payload), `state`
+(`state`), `status`, `result`, `error`, `permission`, `answer` (`allow`), `hide`,
+`open_app`, `dump`.
 
 ## Build
 
@@ -206,6 +235,8 @@ mascot/buddy.py           personality: scenes, greetings, game lines, battery, w
 mascot/watchers.py        visible windows on every monitor / fullscreen / foreground / idle / battery / clipboard / Spotify
 mascot/services.py        pings the services in the settings on a background thread
 mascot/runner.py          claude -p subprocess and stream parsing
+mascot/hook.py            what Claude Code runs on its hook events once linked; installs the hooks
+mascot/appsync.py         turns those events into the bubble, props and answers
 mascot/permission_tool.py MCP server Claude Code calls for permissions
 mascot/bridge.py          local permission socket + single-instance pipe
 mascot/hotkey.py          low-level keyboard hook, tap vs hold, several keys

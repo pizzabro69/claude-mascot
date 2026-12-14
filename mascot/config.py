@@ -53,6 +53,10 @@ DEFAULTS: dict = {
     # {"name": "blog", "url": "https://example.com/health"} (the server must answer) or
     # {"name": "nas", "host": "192.168.1.2", "port": 445}.
     "services": [],
+    # the Claude desktop app: show what it is doing here (needs the hooks: tray menu → Link with the Claude app),
+    # and hand a task started here to the app when it is done ("done") or never
+    "mirror_app": True,
+    "open_in_app": "done",
     "services_interval_s": 90,
     "system_prompt": (
         "You were started from a tiny desktop assistant bubble on the person's Windows PC. "
