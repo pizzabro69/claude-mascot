@@ -1,7 +1,7 @@
 # Claude Mascot
 
-A tiny pixel-art desk buddy for Windows that runs [Claude Code](https://claude.com/claude-code)
-for you. Tap the Copilot key, type a task, and it works on it in the background: the
+A tiny pixel-art desk buddy for Windows and macOS that runs [Claude Code](https://claude.com/claude-code)
+for you. Tap a key (the Copilot key on Windows, ⌃⌥C on a Mac), type a task, and it works on it in the background: the
 speech bubble shows what Claude is doing, the mascot acts it out (a sheet of paper
 while reading, a little terminal while running commands), waves when a command needs
 your OK, and the answer lands in the bubble when it is done. No terminal, no app window.
@@ -20,14 +20,15 @@ already have.*
 
 ## What you need
 
-- Windows 10 or 11.
+- Windows 10 or 11, or macOS 11 or newer.
 - The [Claude Code CLI](https://claude.com/claude-code), installed and logged in once
   (`claude` in a terminal). The mascot runs `claude -p` under the hood, so it uses
   your subscription or API key the same way the CLI does.
-- A keyboard key to spare. The Copilot key is the default; any key or combo works
-  (see below), which matters on desktop keyboards without one.
+- A keyboard key to spare. On Windows the Copilot key is the default; any key or combo
+  works (see below), which matters on desktop keyboards without one. On a Mac it is
+  Control-Option-C until you pick another.
 
-## Install
+## Install on Windows
 
 **Download:** grab `ClaudeMascot-win64.zip` from the
 [latest release](../../releases/latest), unzip it anywhere, run `ClaudeMascot.exe`.
@@ -46,18 +47,54 @@ cd claude-mascot
 Startup-folder shortcut. `.\install.ps1 -Remove` stops it and removes the shortcut.
 To run once without installing: `.\run.bat`.
 
-On the first start it looks for the Claude Code CLI; if it cannot find it, it says so
-in a bubble with a button that opens the settings file.
+## Install on a Mac
+
+**Download:** grab `ClaudeMascot-macos-arm64.zip` (Apple silicon) from the
+[latest release](../../releases/latest), unzip it and move `ClaudeMascot.app` to
+Applications. The app is not signed with an Apple developer ID, so macOS refuses the
+first start: open *System Settings → Privacy & Security*, scroll down and click
+*Open Anyway*, or clear the download flag yourself:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/ClaudeMascot.app
+```
+
+It lives in the menu bar, not in the Dock. Its menu there has *Start at login*.
+
+**From source** (Python 3.10 or newer; this is also the way on an Intel Mac):
+
+```sh
+git clone https://github.com/pizzabro69/claude-mascot
+cd claude-mascot
+./install.sh
+```
+
+`install.sh` creates a venv, installs PySide6 and pyobjc, starts the mascot and adds a
+LaunchAgent so it starts at login. `./install.sh --remove` stops it and removes that.
+
+It asks for no permissions. One is worth giving anyway: with *Screen Recording*
+(System Settings → Privacy & Security) macOS lets it read window titles, which is how
+it knows the browser tab in front is YouTube and gets the popcorn. Without it, it
+goes by the app's name alone. See [On a Mac](#on-a-mac) for the other differences.
+
+## First start
+
+It looks for the Claude Code CLI; if it cannot find it, it says so in a bubble with a
+button that opens the settings file.
 
 ## The key
 
 - **Tap** (under 0.4 s): opens the input bubble. Tap again or Esc closes it.
 - **Hold** (0.4 s or longer): the mascot vanishes. Hold again to bring it back.
   The tray menu toggles the same thing.
-- Default is the Copilot key (really Shift+Win+F23; a keyboard hook catches it before
-  Windows, so Copilot never opens). Change `hotkey` in the settings to any combo
-  (`ctrl+alt+space`, `win+c`) or list several: `"copilot, apps"` adds the Application
-  (menu) key next to right Ctrl. `tools\keyid.py` prints what any key sends.
+- **Windows:** the default is the Copilot key (really Shift+Win+F23; a keyboard hook
+  catches it before Windows, so Copilot never opens). Change `hotkey` in the settings
+  to any combo (`ctrl+alt+space`, `win+c`) or list several: `"copilot, apps"` adds the
+  Application (menu) key next to right Ctrl. `tools\keyid.py` prints what any key sends.
+- **macOS:** the default is ⌃⌥C (`ctrl+alt+c`). Any combo with `ctrl`, `alt` (Option),
+  `shift` or `cmd` works, and so does a bare function key such as `f13`; several can
+  be listed with commas. The combo is registered with the system, so the app in front
+  never sees it and no Accessibility permission is needed.
 
 ## How it works
 
@@ -115,6 +152,22 @@ its own status line, hovering a clone tells you which session it is, and clickin
 one makes the bubble follow that session. *Unlink from the Claude app* takes the
 hooks out again; nothing else in the settings file is touched.
 
+## On a Mac
+
+The same buddy, with the differences the system asks for:
+
+- It stands on the Dock instead of the taskbar, shows on every Space and next to
+  fullscreen apps, and its icon and menu sit in the menu bar. There is no Dock icon.
+- Apps are recognised by name (Safari, Xcode, Terminal, Finder, Final Cut, Music…).
+  Page titles in a browser need the Screen Recording permission mentioned above.
+- Spotify and Music put the headphones on when they are the app in front; macOS does
+  not put the song in the window title, so it cannot tell playing from paused.
+- Typing along uses the system's count of key presses. It never sees which keys.
+- When the input bubble closes, the keyboard goes back to the app you were in.
+- The Mac version is new in 1.3.0. Every change is run on GitHub's macOS machines
+  (it starts, draws, takes hook events, registers the hotkey), but it has had far less
+  desk time than the Windows one. If something is off on yours, open an issue.
+
 ## A buddy, not a widget
 
 Everything below is on by default and switchable in the settings.
@@ -161,20 +214,24 @@ Everything below is on by default and switchable in the settings.
 
 ## Privacy
 
-Everything stays on your machine except the task itself. The keyboard hook only
-recognises the hotkey and counts key-downs for the typing animation; it never records
-what you type. Window titles and program names are read locally to pick a scene; the
+Everything stays on your machine except the task itself. On Windows the keyboard hook
+only recognises the hotkey and counts key-downs for the typing animation; it never
+records what you type. On a Mac there is no hook at all: the hotkey is registered with
+the system and the typing animation reads a counter. Window titles and program names are read locally to pick a scene; the
 clipboard is read locally to offer copied text; nothing of that is sent anywhere. The
 prompt you type, files you attach and copied text you choose to attach go to Claude Code,
 which sends them to Anthropic like any Claude Code session. The service watch requests
 only the URLs you list. Once linked with the app, Claude Code's hook events (your
 prompt, each tool call's input, the transcript's path) travel over a local named pipe
-to the mascot and nowhere else. Logs live in `%LOCALAPPDATA%\ClaudeMascot\logs`.
+(a socket file on a Mac) to the mascot and nowhere else. Logs live in
+`%LOCALAPPDATA%\ClaudeMascot\logs`, on a Mac in
+`~/Library/Application Support/ClaudeMascot/logs`.
 
 ## Settings
 
-`%LOCALAPPDATA%\ClaudeMascot\config.json`, created on first start. Right-click → Edit
-settings file; restart the mascot after changes.
+`%LOCALAPPDATA%\ClaudeMascot\config.json` (on a Mac
+`~/Library/Application Support/ClaudeMascot/config.json`), created on first start.
+Right-click → Edit settings file; restart the mascot after changes.
 
 | key | meaning |
 | --- | --- |
@@ -182,7 +239,7 @@ settings file; restart the mascot after changes.
 | `cwd` | folder tasks start in, default your home folder |
 | `model` | `""` for the CLI default, or an alias such as `sonnet` or `opus` |
 | `permissions` | `ask` (mascot waves) or `auto` (never asks) |
-| `hotkey` | `copilot`, or e.g. `ctrl+alt+space`, `win+c`; several comma-separated: `copilot, apps` |
+| `hotkey` | Windows: `copilot`, or e.g. `ctrl+alt+space`, `win+c`; several comma-separated: `copilot, apps`. macOS: `ctrl+alt+c`, `cmd+shift+space`, `f13`… |
 | `scale` | pixel size of the mascot, default 5 |
 | `position` | `[right, bottom]` on screen, saved when you drag it |
 | `done_timeout_s` | how long the answer stays open |
@@ -194,7 +251,7 @@ settings file; restart the mascot after changes.
 | `hide_when_fullscreen` | dodge a fullscreen window: other monitor, or hide |
 | `watch_clipboard`, `watch_battery` | copied-text offers, battery warnings |
 | `chatter` | tips, remarks, greetings and game lines |
-| `stroll` | dashes along the taskbar now and then |
+| `stroll` | dashes along the taskbar (the Dock on a Mac) now and then |
 | `scenes` | popcorn, headphones, nightcap… for what you are doing |
 | `types_along` | types when you type fast |
 | `break_after_min` | stretch nudge after this long without a pause (60; 0 never) |
@@ -205,10 +262,12 @@ settings file; restart the mascot after changes.
 
 ## Command line
 
-`ClaudeMascot.exe` (or `run.pyw` from source) with `--show` opens the input bubble of
-the running instance, `--ask "text"` sends a task straight in, `--quit` stops it,
+`ClaudeMascot.exe` (or `run.pyw` from source; on a Mac
+`ClaudeMascot.app/Contents/MacOS/ClaudeMascot` or `.venv/bin/python run.pyw`) with
+`--show` opens the input bubble of the running instance, `--ask "text"` sends a task straight in, `--quit` stops it,
 `--install-hooks` / `--remove-hooks` link or unlink it with the Claude app. A second
-start just forwards to the first instance.
+start just forwards to the first instance. Set `CLAUDE_MASCOT_DATA` to a folder to run
+a second, separate mascot with its own settings (the tests do).
 
 Debug actions poke the running instance: `--ui '<json>'` with `{"action": ...}` one of
 `press`, `hold`, `clip` (`name`), `say` (`text`), `stroll`, `home`, `here`, `screen`
@@ -222,15 +281,21 @@ Debug actions poke the running instance: `--ui '<json>'` with `{"action": ...}` 
 ## Build
 
 `.\build.ps1` makes `dist\ClaudeMascot\ClaudeMascot.exe` with PyInstaller and zips it
-as `dist\ClaudeMascot-win64.zip`. `tools\demo.py` renders `assets/demo.gif` offscreen
-from the real engine.
+as `dist\ClaudeMascot-win64.zip`. On a Mac `./build.sh` makes `dist/ClaudeMascot.app`
+and `dist/ClaudeMascot-macos-<arch>.zip`. `tools\demo.py` renders `assets/demo.gif`
+offscreen from the real engine.
+
+`python tools/selftest.py` checks the platform-specific parts without a screen;
+`python tools/smoke.py` starts the real app next to a running one, drives it and saves
+pictures. `.github/workflows/build.yml` runs both and builds the app on Windows and
+macOS for every push; a `v*` tag attaches the zips to that release.
 
 ## Layout
 
 ```
 run.pyw / run.bat         start from source
-install.ps1               Startup shortcut + start (or -Remove)
-build.ps1 / mascot.spec   PyInstaller build
+install.ps1 / install.sh  start now and at login (Windows / macOS), or remove that
+build.ps1 / build.sh      PyInstaller build from mascot.spec (Windows exe / macOS app)
 mascot/app.py             wiring: tray, hotkey, runner, bridge, watcher, buddy, control pipe
 mascot/window.py          the sprite window: animation engine, bubble modes, reactions
 mascot/sprites.py         pixel frames, loops, clips and the activity props
@@ -239,18 +304,21 @@ mascot/scenes*.py         situational scenes: media, apps, time of day
 mascot/holidays.py        which hat on which day
 mascot/buddy.py           personality: scenes, greetings, game lines, battery, wandering, error radar, service alerts
 mascot/watchers.py        visible windows on every monitor / fullscreen / foreground / idle / battery / clipboard / Spotify
+mascot/system.py          what it needs from the OS, one interface: system_win.py (Win32), system_mac.py (AppKit, Quartz)
 mascot/services.py        pings the services in the settings on a background thread
 mascot/runner.py          claude -p subprocess and stream parsing
 mascot/hook.py            what Claude Code runs on its hook events once linked; installs the hooks
 mascot/appsync.py         turns those events into the bubble, props and answers
 mascot/permission_tool.py MCP server Claude Code calls for permissions
-mascot/bridge.py          local permission socket + single-instance pipe
-mascot/hotkey.py          low-level keyboard hook, tap vs hold, several keys
-mascot/config.py          settings file
+mascot/bridge.py          local permission socket + single-instance pipe (a socket file on a Mac)
+mascot/hotkey.py          tap vs hold, several keys: hotkey_win.py (keyboard hook), hotkey_mac.py (Carbon hotkey)
+mascot/config.py          settings file, data folder per platform
 tools/demo.py             renders assets/demo.gif
-tools/keyid.py            prints what a key sends, to find a key for `hotkey`
+tools/keyid.py            prints what a key sends, to find a key for `hotkey` (Windows)
 tools/sheet.py            contact sheet of the animations
-tools/make_icon.py        writes assets/mascot.ico
+tools/make_icon.py        writes assets/mascot.ico and assets/mascot.png
+tools/selftest.py         checks without a screen: paths, hook client, backend, hats inside the mask
+tools/smoke.py            runs the real app in a sandbox of its own and takes pictures
 ```
 
 ## License

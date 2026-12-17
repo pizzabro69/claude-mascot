@@ -389,7 +389,7 @@ class App:
                 mask = w.mask()
                 log.info("dump: fg=%#x fullscreen=%s idle=%.0fs visible=%s active=%s mode=%s state=%s scene=%s activity=%s clones=%d gx=%s win=%s sprite=%s bubble=%s bubble_visible=%s "
                          "mask_rects=%s mask_bounds=%s pixmap=%s", self.watcher._current_id, self.watcher.is_fullscreen(), self.watcher.idle_seconds(), self.window.isVisible(),
-                         w.isActiveWindow(), w.mode, w.state, w._scene, w._activity, w.clones.count(), w._gx, w.geometry(), w.sprite.geometry(), w.bubble.geometry(),
+                         self.qapp.focusWindow() is not None and self.qapp.applicationState() == Qt.ApplicationActive, w.mode, w.state, w._scene, w._activity, w.clones.count(), w._gx, w.geometry(), w.sprite.geometry(), w.bubble.geometry(),
                          w.bubble.isVisible(), mask.rectCount(), mask.boundingRect(),
                          w.sprite.pixmap().size() if w.sprite.pixmap() else None)
 

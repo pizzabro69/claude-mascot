@@ -51,9 +51,12 @@ HOTKEY = "ctrl+alt+shift+f9"                 # nobody's shortcut, and not the on
 LOG = os.path.join(config.LOG_DIR, "mascot.log")
 BODY, HAT_RED = (217, 119, 87), (224, 78, 78)
 
+# Nothing may pop up by itself halfway: no chatter, no hat of the day, and no "I can't find Claude Code" or
+# "link me with the app?" bubble a few seconds after the start (claude_path only has to exist for that).
 with open(config.CONFIG_PATH, "w", encoding="utf-8") as f:
     json.dump({"hotkey": HOTKEY, "chatter": False, "stroll": False, "holidays": False, "watch_clipboard": False,
-               "services": [], "open_in_app": "never"}, f)
+               "services": [], "open_in_app": "never", "claude_path": sys.executable}, f)
+open(os.path.join(DATA, "link-offered"), "w").close()
 
 app = args.app
 if app and app.rstrip("/").endswith(".app"):
@@ -113,10 +116,27 @@ def hook(event: dict) -> None:
     time.sleep(0.2)
 
 
-def post_hotkey() -> str:
-    """Press the hotkey the way a keyboard would, if this machine lets a program do that."""
+def front_pid() -> int:
+    """The process id of the app that has the keyboard (macOS), 0 if unknown."""
+    try:
+        asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True, timeout=10).stdout.strip()
+        info = subprocess.run(["lsappinfo", "info", "-only", "pid", asn], capture_output=True, text=True, timeout=10).stdout
+        return int(re.search(r"(\d+)", info.split("=")[-1]).group(1))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def hotkey_opens_bubble() -> tuple[bool, str]:
+    """Press the hotkey the way a keyboard would, if this machine lets a program do that: two ways to try."""
+    tried = []
+
+    def opened() -> bool:
+        time.sleep(1.2)
+        return "pressed" in log_text().split("mascot up")[-1] and dump().get("mode") == "input"
+
     try:
         import Quartz
+        tried.append(f"CGEventPost (allowed to post: {bool(Quartz.CGPreflightPostEventAccess())})")
         flags = Quartz.kCGEventFlagMaskControl | Quartz.kCGEventFlagMaskAlternate | Quartz.kCGEventFlagMaskShift
         src = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState)
         for down in (True, False):
@@ -124,9 +144,19 @@ def post_hotkey() -> str:
             Quartz.CGEventSetFlags(ev, flags)
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
             time.sleep(0.08)
-        return "CGEventPost"
+        if opened():
+            return True, tried[-1]
     except Exception as exc:  # noqa: BLE001
-        return f"CGEventPost failed: {exc}"
+        tried.append(f"CGEventPost failed: {exc}")
+    try:
+        r = subprocess.run(["osascript", "-e", 'tell application "System Events" to key code 101 using {control down, option down, shift down}'],
+                           capture_output=True, text=True, timeout=20)
+        tried.append("System Events" + (f" ({r.stderr.strip()[:120]})" if r.returncode else ""))
+        if opened():
+            return True, tried[-1]
+    except Exception as exc:  # noqa: BLE001
+        tried.append(f"System Events failed: {exc}")
+    return False, "; ".join(tried)
 
 
 print(f"starting {' '.join(command)}\ndata and pictures in {OUT}", flush=True)
@@ -187,18 +217,21 @@ try:
         ui("answer", allow=False)
         ui("hide")
 
+        before = front_pid() if MAC else 0
         ui("input", 1.2)
         shot("6-input")
         d = dump()
         check("the input bubble opens", d.get("mode") == "input")
         check("the input bubble has the keyboard", d.get("active") == "True", soft=True)
-        ui("hide", 0.6)
-
         if MAC:
-            how = post_hotkey()
-            time.sleep(1.2)
-            pressed = "pressed" in log_text().split("mascot up")[-1] and dump().get("mode") == "input"
-            check("a posted key press of the hotkey opens the bubble", pressed, how, soft=True)
+            check("the mascot is the app in front while the bubble is open", front_pid() == proc.pid,
+                  f"front pid {front_pid()}, mascot {proc.pid}, before {before}", soft=True)
+        ui("hide", 1.0)
+        if MAC:
+            check("the keyboard goes back to the app that had it", front_pid() == before and dump().get("active") == "False",
+                  f"front pid {front_pid()}, before {before}", soft=True)
+            ok, how = hotkey_opens_bubble()
+            check("a posted key press of the hotkey opens the bubble", ok, how, soft=True)
             ui("hide")
 
         try:
