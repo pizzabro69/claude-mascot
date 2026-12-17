@@ -3,7 +3,7 @@ name: build
 
 on:
   push:
-    branches: [main, mac]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
