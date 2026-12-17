@@ -42,9 +42,26 @@ for stream in (sys.stdout, sys.stderr):
     stream.reconfigure(encoding="utf-8", errors="replace")
 
 from PySide6.QtGui import QImage  # noqa: E402
+from PySide6.QtNetwork import QLocalSocket  # noqa: E402
 
 from mascot import config  # noqa: E402
-from mascot.bridge import send_control  # noqa: E402
+
+
+def send_control(cmd: dict, timeout_ms: int = 30000) -> bool:
+    """Like bridge.send_control, but only true once the app has answered: it has handled the command.
+
+    A busy app (still starting on a slow machine) would otherwise let commands pile up and run them in one
+    burst, and the pauses between the steps would mean nothing.
+    """
+    sock = QLocalSocket()
+    sock.connectToServer(config.CONTROL_NAME)
+    if not sock.waitForConnected(2000):
+        return False
+    sock.write((json.dumps(cmd) + "\n").encode("utf-8"))
+    sock.flush()
+    answered = sock.waitForReadyRead(timeout_ms) and bytes(sock.readAll()).startswith(b"ok")
+    sock.disconnectFromServer()
+    return answered
 
 MAC = sys.platform == "darwin"
 HOTKEY = "ctrl+alt+shift+f9"                 # nobody's shortcut, and not the one a running mascot listens to
@@ -174,9 +191,9 @@ out_file = open(os.path.join(OUT, "stdout.txt"), "wb")
 proc = subprocess.Popen(command, stdout=out_file, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
 try:
     deadline = time.time() + 60
-    while time.time() < deadline and proc.poll() is None and not send_control({"cmd": "ping"}, 500):
+    while time.time() < deadline and proc.poll() is None and not send_control({"cmd": "ping"}, 3000):
         time.sleep(0.5)
-    if not check("the app starts and answers on its control endpoint", proc.poll() is None and send_control({"cmd": "ping"}, 2000),
+    if not check("the app starts and answers on its control endpoint", proc.poll() is None and send_control({"cmd": "ping"}, 5000),
                  f"exit code {proc.poll()}" if proc.poll() is not None else config.CONTROL_NAME):
         raise SystemExit(1)
     time.sleep(2.5)                                                     # the pop-up animation
