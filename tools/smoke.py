@@ -55,7 +55,8 @@ BODY, HAT_RED = (217, 119, 87), (224, 78, 78)
 # "link me with the app?" bubble a few seconds after the start (claude_path only has to exist for that).
 with open(config.CONFIG_PATH, "w", encoding="utf-8") as f:
     json.dump({"hotkey": HOTKEY, "chatter": False, "stroll": False, "holidays": False, "watch_clipboard": False,
-               "services": [], "open_in_app": "never", "claude_path": sys.executable}, f)
+               "services": [], "open_in_app": "never", "claude_path": sys.executable,
+               "sleep_after_s": 0}, f)                # a build machine nobody touches would have it asleep, and silent
 open(os.path.join(DATA, "link-offered"), "w").close()
 
 app = args.app

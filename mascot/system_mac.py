@@ -229,44 +229,56 @@ def _cocoa() -> bool:
     return AppKit is not None and QGuiApplication.platformName() == "cocoa"
 
 
+def _front_app():
+    """The app in front that is not this one: by AppKit's word, else the owner of the frontmost window."""
+    me = os.getpid()
+    try:
+        front = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+        if front is not None and front.processIdentifier() != me:
+            return front
+    except Exception:
+        log.warning("frontmost app unreadable", exc_info=True)
+    raw, _ = _snapshot()
+    for w in raw:
+        if w["layer"] == 0 and w["pid"] != me and w["exe"] not in SYSTEM_OWNERS:
+            return AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(w["pid"])
+    return None
+
+
 def activate_window(widget) -> None:
     """Give our window the keyboard: an app in the background has to come forward first."""
     global _previous_app
     if not _cocoa():
         return
     try:
-        front = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
-        if front is not None and front.processIdentifier() != os.getpid():
-            _previous_app = front
-            log.info("taking the keyboard from %s", front.localizedName())
-        AppKit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        me = AppKit.NSApplication.sharedApplication()
+        if not me.isActive():                        # already in front (two bubbles in a row): keep who had it before
+            _previous_app = _front_app()
+            log.info("taking the keyboard from %s", _previous_app.localizedName() if _previous_app is not None else "nobody")
+        me.activateIgnoringOtherApps_(True)
     except Exception:
-        log.debug("activate failed", exc_info=True)
+        log.warning("could not take the keyboard", exc_info=True)
 
 
 def release_focus() -> None:
     """The bubble is done with the keyboard: give it back to the app that had it."""
     global _previous_app
     app, _previous_app = _previous_app, None
-    if not _cocoa():
+    if not _cocoa() or app is None:
         return
     try:
         me = AppKit.NSApplication.sharedApplication()
-        if not me.isActive():                        # the person already clicked into something else
+        if not me.isActive() or app.isTerminated():  # the person already clicked into something else
             return
-        if app is not None and not app.isTerminated():
-            if hasattr(me, "yieldActivationToApplication_"):
-                # macOS 14 and later: an app is only let to the front when the one in front yields to it
-                me.yieldActivationToApplication_(app)
-                handed = app.activateFromApplication_options_(AppKit.NSRunningApplication.currentApplication(), 0)
-            else:
-                handed = app.activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps)
-            log.info("keyboard back to %s: %s", app.localizedName(), "ok" if handed else "refused")
-            if handed:
-                return
-        me.deactivate()                              # nobody to hand it to: step back, the system picks the next app
+        if hasattr(me, "yieldActivationToApplication_"):
+            # macOS 14 and later: an app is only let to the front when the one in front yields to it
+            me.yieldActivationToApplication_(app)
+            handed = app.activateFromApplication_options_(AppKit.NSRunningApplication.currentApplication(), 0)
+        else:
+            handed = app.activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps)
+        log.info("keyboard back to %s: %s", app.localizedName(), "ok" if handed else "refused")
     except Exception:
-        log.debug("handing focus back failed", exc_info=True)
+        log.warning("could not hand the keyboard back", exc_info=True)
 
 
 def focus_claude_app() -> bool:
