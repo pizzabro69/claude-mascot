@@ -126,6 +126,15 @@ def front_pid() -> int:
         return 0
 
 
+def front_name() -> str:
+    try:
+        asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True, timeout=10).stdout.strip()
+        info = subprocess.run(["lsappinfo", "info", "-only", "name", asn], capture_output=True, text=True, timeout=10).stdout
+        return info.split("=")[-1].strip().strip('"') or "?"
+    except Exception:  # noqa: BLE001
+        return "?"
+
+
 def hotkey_opens_bubble() -> tuple[bool, str]:
     """Press the hotkey the way a keyboard would, if this machine lets a program do that: two ways to try."""
     tried = []
@@ -209,13 +218,22 @@ try:
     ui("hide")
 
     if not args.quiet:
+        if MAC:                                      # an app to take the keyboard from, and to give it back to
+            subprocess.run(["open", "-a", "Finder"], check=False)
+            time.sleep(1.5)
+        start_front = front_pid() if MAC else 0
+        check("the mascot does not take the keyboard by itself", not MAC or start_front != proc.pid,
+              f"in front: {front_name()}" if MAC else "", soft=True)
         ui("permission", 1.0, tool="Bash", detail="rm -rf build")
         shot("5-permission")
         d = dump()
         check("the permission question shows", d.get("mode") == "permission")
         check("the permission question has the keyboard", d.get("active") == "True", soft=True)
         ui("answer", allow=False)
-        ui("hide")
+        ui("hide", 1.0)
+        if MAC:
+            check("after the permission answer the keyboard is back where it was", front_pid() == start_front,
+                  f"in front: {front_name()}", soft=True)
 
         before = front_pid() if MAC else 0
         ui("input", 1.2)
@@ -228,8 +246,8 @@ try:
                   f"front pid {front_pid()}, mascot {proc.pid}, before {before}", soft=True)
         ui("hide", 1.0)
         if MAC:
-            check("the keyboard goes back to the app that had it", front_pid() == before and dump().get("active") == "False",
-                  f"front pid {front_pid()}, before {before}", soft=True)
+            check("the keyboard goes back to the app that had it", front_pid() == before != proc.pid and dump().get("active") == "False",
+                  f"in front: {front_name()}", soft=True)
             ok, how = hotkey_opens_bubble()
             check("a posted key press of the hotkey opens the bubble", ok, how, soft=True)
             ui("hide")

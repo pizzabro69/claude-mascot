@@ -74,6 +74,19 @@ watcher = watchers.SystemWatcher()
 watcher._poll()
 check("the watcher polls without error", isinstance(watcher.windows(), list) and isinstance(watcher.foreground(), tuple))
 
+if system.NAME == "mac":
+    import plistlib
+
+    from mascot import system_mac
+    system_mac.LOGIN_PLIST = os.path.join(DATA, "login.plist")           # not the real LaunchAgents folder
+    system.set_login_item(True)
+    with open(system_mac.LOGIN_PLIST, "rb") as f:
+        agent = plistlib.load(f)
+    check("'Start at login' writes a LaunchAgent that starts this mascot", system.login_item() and agent["RunAtLoad"] is True
+          and os.path.exists(agent["ProgramArguments"][0]) and agent["ProgramArguments"][-1].endswith("run.pyw"), agent["ProgramArguments"])
+    system.set_login_item(False)
+    check("and takes it away again", not system.login_item())
+
 # ---- hotkey ----
 listener = hotkey.HotkeyListener(config.DEFAULTS["hotkey"])
 check("the default hotkey parses", bool(listener.spec), f"{config.DEFAULTS['hotkey']} -> {listener.spec}")

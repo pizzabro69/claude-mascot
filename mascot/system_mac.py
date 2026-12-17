@@ -238,6 +238,7 @@ def activate_window(widget) -> None:
         front = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
         if front is not None and front.processIdentifier() != os.getpid():
             _previous_app = front
+            log.info("taking the keyboard from %s", front.localizedName())
         AppKit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
     except Exception:
         log.debug("activate failed", exc_info=True)
@@ -247,11 +248,23 @@ def release_focus() -> None:
     """The bubble is done with the keyboard: give it back to the app that had it."""
     global _previous_app
     app, _previous_app = _previous_app, None
-    if not _cocoa() or app is None:
+    if not _cocoa():
         return
     try:
-        if AppKit.NSApplication.sharedApplication().isActive() and not app.isTerminated():
-            app.activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps)
+        me = AppKit.NSApplication.sharedApplication()
+        if not me.isActive():                        # the person already clicked into something else
+            return
+        if app is not None and not app.isTerminated():
+            if hasattr(me, "yieldActivationToApplication_"):
+                # macOS 14 and later: an app is only let to the front when the one in front yields to it
+                me.yieldActivationToApplication_(app)
+                handed = app.activateFromApplication_options_(AppKit.NSRunningApplication.currentApplication(), 0)
+            else:
+                handed = app.activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps)
+            log.info("keyboard back to %s: %s", app.localizedName(), "ok" if handed else "refused")
+            if handed:
+                return
+        me.deactivate()                              # nobody to hand it to: step back, the system picks the next app
     except Exception:
         log.debug("handing focus back failed", exc_info=True)
 
@@ -390,4 +403,4 @@ def set_login_item(on: bool) -> None:
     os.makedirs(os.path.dirname(LOGIN_PLIST), exist_ok=True)
     with open(LOGIN_PLIST, "wb") as f:
         plistlib.dump({"Label": LOGIN_LABEL, "ProgramArguments": _launch_command(), "RunAtLoad": True,
-                       "ProcessType": "Interactive", "LimitLoadToSessionType": "Aqua"}, f)
+                       "ProcessType": "Interactive", "LimitLoadToSessionType": "Aqua", "WorkingDirectory": HOME}, f)
