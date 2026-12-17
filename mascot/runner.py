@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Signal
 
-from . import config
+from . import config, system
 
 log = logging.getLogger(__name__)
 
@@ -92,11 +92,8 @@ def permission_tool_command() -> tuple[str, list[str]]:
     """How Claude Code should start the permission MCP server."""
     if getattr(sys, "frozen", False):
         return sys.executable, ["--permission-tool"]
-    exe_dir = os.path.dirname(sys.executable)
-    pythonw = os.path.join(exe_dir, "pythonw.exe")
-    python = pythonw if os.path.exists(pythonw) else sys.executable
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "permission_tool.py")
-    return python, [script]
+    return system.gui_python(), [script]
 
 
 class ClaudeRunner(QObject):
@@ -159,6 +156,9 @@ class ClaudeRunner(QObject):
             if key.upper().startswith("CLAUDE"):
                 env.remove(key)
         env.insert("CLAUDE_MASCOT_OWN", "1")     # hook.py skips the mascot's own runs: their stream is followed here
+        extra = system.extra_path()              # a Mac app started at login has a bare PATH: no Homebrew, no ~/.local/bin
+        if extra:
+            env.insert("PATH", os.pathsep.join(extra + [env.value("PATH", "")]))
         cwd = cfg.get("cwd") or ""
         if not os.path.isdir(cwd):
             cwd = os.path.expanduser("~")

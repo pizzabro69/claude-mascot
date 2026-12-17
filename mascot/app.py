@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import sys
 
 from PySide6.QtCore import QRect, Qt, QTimer
@@ -11,14 +10,14 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import config, hook, sprites
+from . import config, hook, sprites, system
 from .appsync import AppMirror
 from .bridge import ControlServer, PermissionBridge, send_control
 from .buddy import Buddy
-from .hotkey import HotkeyListener
+from .hotkey import DEFAULT as DEFAULT_HOTKEY, HotkeyListener
 from .runner import ClaudeRunner, describe_input
-from .watchers import SystemWatcher, _visible_windows
-from .window import MascotWindow, _force_foreground
+from .watchers import SystemWatcher
+from .window import MascotWindow
 
 log = logging.getLogger("mascot")
 
@@ -64,7 +63,7 @@ class App:
         w.position_changed.connect(self._save_position)
 
         try:
-            self.hotkey = HotkeyListener(cfg.get("hotkey") or "copilot")
+            self.hotkey = HotkeyListener(cfg.get("hotkey") or DEFAULT_HOTKEY)
             self.hotkey.pressed.connect(w.hotkey_pressed)   # short tap
             self.hotkey.held.connect(w.toggle_mascot)       # held >= HOLD_MS
             if cfg.get("types_along", True):
@@ -83,11 +82,15 @@ class App:
         menu.addAction("Open log folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(config.LOG_DIR)))
         menu.addAction("Edit settings file", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(config.CONFIG_PATH)))
         self._link_action = menu.addAction("Link with the Claude app", self._toggle_link)
+        self._login_action = None
+        if system.LOGIN_ITEM:                               # a Mac: on Windows install.ps1 makes the Startup shortcut
+            self._login_action = menu.addAction("Start at login", self._toggle_login)
+            self._login_action.setCheckable(True)
         menu.addSeparator()
         menu.addAction("Quit", qapp.quit)
         menu.aboutToShow.connect(self._sync_toggle_label)   # the hotkey hold toggles too
         self.tray.setContextMenu(menu)
-        self.tray.setToolTip("Claude mascot" + (f"  ({cfg.get('hotkey')})" if self.hotkey else ""))
+        self.tray.setToolTip("Claude mascot" + (f"  ({self.hotkey.spec})" if self.hotkey else ""))
         self.tray.activated.connect(self._tray_activated)
         self.tray.show()
 
@@ -112,10 +115,7 @@ class App:
         path = self.cfg.get("claude_path") or ""
         if os.path.exists(path):
             return
-        found = shutil.which("claude") or next((c for c in (
-            os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe"),
-            os.path.join(os.environ.get("APPDATA", ""), "npm", "claude.cmd"),
-        ) if os.path.exists(c)), None)
+        found = system.find_claude()
         if found:
             log.info("claude CLI found at %s", found)
             self.cfg["claude_path"] = found
@@ -160,12 +160,19 @@ class App:
         self._app_sid = sid
         self.window.show_result(text, meta, source="app")
 
+    def _toggle_login(self) -> None:
+        try:
+            system.set_login_item(not system.login_item())
+            self.window.say("I'll be here when you log in." if system.login_item() else "I won't start by myself any more.", 6000)
+        except OSError as exc:
+            log.error("login item: %s", exc)
+            self.window.show_error(f"Couldn't change the login item: {exc}")
+        self._sync_toggle_label()
+
     def _focus_claude_app(self, sid: str) -> None:
-        for win in _visible_windows(os.getpid()):
-            if os.path.basename(str(win.get("exe") or "")).lower() == "claude.exe":
-                log.info("bringing the Claude app to the front")
-                _force_foreground(int(win["hwnd"]))
-                return
+        if system.focus_claude_app():
+            log.info("bringing the Claude app to the front")
+            return
         log.info("no Claude app window found; opening session %s by deep link", sid)
         QDesktopServices.openUrl(QUrl(f"claude://resume?session={sid}"))
 
@@ -288,8 +295,12 @@ class App:
     def _sync_toggle_label(self) -> None:
         self._toggle_action.setText("Hide mascot" if self.window.isVisible() else "Show mascot")
         self._link_action.setText("Unlink from the Claude app" if hook.installed() else "Link with the Claude app")
+        if self._login_action is not None:
+            self._login_action.setChecked(system.login_item())
 
     def _tray_activated(self, reason) -> None:
+        if system.NAME == "mac":       # there a click on the menu bar icon opens the menu, and that is all it should do
+            return
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
             self.window.show_input()
 
@@ -376,9 +387,9 @@ class App:
             elif action == "dump":
                 w = self.window
                 mask = w.mask()
-                log.info("dump: fg=%#x fullscreen=%s idle=%.0fs visible=%s mode=%s state=%s scene=%s activity=%s clones=%d gx=%s win=%s sprite=%s bubble=%s bubble_visible=%s "
-                         "mask_rects=%s mask_bounds=%s pixmap=%s", self.watcher._current_hwnd, self.watcher.is_fullscreen(), self.watcher.idle_seconds(), self.window.isVisible(),
-                         w.mode, w.state, w._scene, w._activity, w.clones.count(), w._gx, w.geometry(), w.sprite.geometry(), w.bubble.geometry(),
+                log.info("dump: fg=%#x fullscreen=%s idle=%.0fs visible=%s active=%s mode=%s state=%s scene=%s activity=%s clones=%d gx=%s win=%s sprite=%s bubble=%s bubble_visible=%s "
+                         "mask_rects=%s mask_bounds=%s pixmap=%s", self.watcher._current_id, self.watcher.is_fullscreen(), self.watcher.idle_seconds(), self.window.isVisible(),
+                         w.isActiveWindow(), w.mode, w.state, w._scene, w._activity, w.clones.count(), w._gx, w.geometry(), w.sprite.geometry(), w.bubble.geometry(),
                          w.bubble.isVisible(), mask.rectCount(), mask.boundingRect(),
                          w.sprite.pixmap().size() if w.sprite.pixmap() else None)
 
@@ -414,20 +425,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     _setup_logging()
+    cmd = _control_command(argv)
+    if send_control(cmd or {"cmd": "ping"}):      # a mascot is already running: it has the command, nothing to start
+        return 0
+    if cmd is not None and cmd.get("cmd") == "quit":
+        return 0
+
+    system.prepare_app()
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     qapp = QApplication(sys.argv)
     qapp.setQuitOnLastWindowClosed(False)
     qapp.setApplicationName("Claude Mascot")
     qapp.setWindowIcon(sprites.icon())
 
-    cmd = _control_command(argv)
-    if cmd is not None and send_control(cmd):
-        return 0
-    if cmd is not None and cmd.get("cmd") == "quit":
-        return 0
-
     cfg = config.load()
     sys.excepthook = lambda *exc: log.error("unhandled error", exc_info=exc)
+    system.app_ready()
     try:
         app = App(qapp, cfg)
     except Exception:

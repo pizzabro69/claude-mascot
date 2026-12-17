@@ -12,21 +12,23 @@ window the person switched to, whenever the current frame allows it.
 """
 from __future__ import annotations
 
-import ctypes
 import json
 import logging
 import os
 import random
+import re
+import sys
 import time
 from dataclasses import replace
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainterPath, QPalette, QRegion
+from PySide6.QtGui import QColor, QCursor, QFontDatabase, QGuiApplication, QPainterPath, QPalette, QRegion
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLayout,
                                QLineEdit, QMenu, QPushButton, QTextBrowser, QVBoxLayout,
                                QWidget, QToolTip)
 
-from . import config, holidays, minis, scenes, sprites
+from . import config, holidays, minis, scenes, sprites, system
+from .hotkey import DEFAULT as DEFAULT_HOTKEY, key_name
 
 log = logging.getLogger(__name__)
 
@@ -71,20 +73,20 @@ QMenu::item:disabled { color: #6E6E72; }
 """
 
 
-def _force_foreground(hwnd: int) -> None:
-    """Windows refuses focus to background processes; attach to the foreground thread first."""
-    u = ctypes.windll.user32
-    k = ctypes.windll.kernel32
-    fg = u.GetForegroundWindow()
-    if fg == hwnd:
-        return
-    fg_tid = u.GetWindowThreadProcessId(fg, None) if fg else 0
-    my_tid = k.GetCurrentThreadId()
-    attached = bool(fg_tid and fg_tid != my_tid and u.AttachThreadInput(fg_tid, my_tid, True))
-    u.SetForegroundWindow(hwnd)
-    u.BringWindowToTop(hwnd)
-    if attached:
-        u.AttachThreadInput(fg_tid, my_tid, False)
+def _css(css: str) -> str:
+    """The stylesheet for this platform. It is written for Windows: Segoe UI, sizes in points at 96 dpi.
+
+    Elsewhere the system's own fonts take over, and on a Mac, where Qt draws a
+    point as one pixel, the sizes grow by 96/72 so the text is as big as designed.
+    """
+    if sys.platform == "win32":
+        return css
+    ui = QFontDatabase.systemFont(QFontDatabase.GeneralFont).family()
+    mono = QFontDatabase.systemFont(QFontDatabase.FixedFont).family()
+    css = css.replace("'Segoe UI'", f"'{ui}'").replace("'Cascadia Mono', 'Consolas'", f"'{mono}', 'Menlo'")
+    if sys.platform == "darwin":
+        css = re.sub(r"(\d+(?:\.\d+)?)pt", lambda m: f"{float(m.group(1)) * 96 / 72:g}pt", css)
+    return css
 
 
 def _load_history() -> list[str]:
@@ -278,12 +280,14 @@ class MascotWindow(QWidget):
     services_requested = Signal()            # 'How are my services?' in the menu
 
     def __init__(self, cfg: dict):
-        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        super().__init__(None, system.window_flags())
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        system.prepare_window(self)
         self.setAcceptDrops(True)
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(_css(STYLE))
         self.cfg = cfg
+        self.key = key_name(cfg.get("hotkey") or DEFAULT_HOTKEY)      # what to call the hotkey: "the Copilot key", "⌃⌥C"
         self.scale = int(cfg.get("scale") or 5)
         self.mode: str | None = None
         self.state = ""            # set_state("idle") below must see a change to paint
@@ -304,6 +308,7 @@ class MascotWindow(QWidget):
 
         # animation engine
         self._current: sprites.Frame | None = None
+        self._painted: sprites.Frame | None = None    # the frame as drawn: with the hat, the typing arms, the smile
         self._queue: list[sprites.Frame] = []
         self._loop: list[sprites.Frame] = []
         self._loop_i = 0
@@ -483,8 +488,8 @@ class MascotWindow(QWidget):
         self.badge = QLabel("", self.sprite)
         self.badge.setFixedSize(18, 18)
         self.badge.setAlignment(Qt.AlignCenter)
-        self.badge.setStyleSheet("background: #FFD166; color: #1A1A1A; border-radius: 9px;"
-                                 "font: bold 9pt 'Segoe UI';")
+        self.badge.setStyleSheet(_css("background: #FFD166; color: #1A1A1A; border-radius: 9px;"
+                                      "font: bold 9pt 'Segoe UI';"))
         self._place_badge()
         self.badge.hide()
         self.clones = CloneStrip(self.scale)
@@ -533,7 +538,7 @@ class MascotWindow(QWidget):
 
     @staticmethod
     def screen_of(rect: QRect):
-        """The QScreen that shows a monitor rect given in physical pixels (as Win32 reports it)."""
+        """The QScreen that shows a monitor rect as the system reports it (physical pixels on Windows, points on a Mac)."""
         best, best_d = None, None
         for scr in QGuiApplication.screens():
             g, dpr = scr.geometry(), scr.devicePixelRatio()
@@ -549,8 +554,9 @@ class MascotWindow(QWidget):
         """Bottom-right corner of the sprite's home: the saved spot, kept clear of the taskbar and screen edges."""
         scr = self._screen()
         area = scr.availableGeometry()
-        # An auto-hiding taskbar reserves no space, so keep clear of where it pops up.
-        bottom_gap = 6 if area.height() < scr.geometry().height() else 64
+        # An auto-hiding taskbar reserves no space, so keep clear of where it pops up. (A Mac's menu bar always
+        # takes its strip at the top, so the height says nothing there: stand on the Dock, or on the bottom edge.)
+        bottom_gap = 6 if area.height() < scr.geometry().height() or system.NAME == "mac" else 64
         pos = self.cfg.get("position")
         if self._on_screen is None and isinstance(pos, list) and len(pos) == 2:
             x = max(area.left() + self._sprite_w(), min(int(pos[0]), area.right() + 1))
@@ -601,7 +607,7 @@ class MascotWindow(QWidget):
         return cs, (self.sprite.width() - sprites.W * cs) / 2, (self.sprite.height() - sprites.H * cs) / 2
 
     def _sprite_region(self) -> QRegion:
-        frame = self._hold or self._current or sprites.Frame()
+        frame = self._painted or self._hold or self._current or sprites.Frame()   # what is on screen, hat and all
         cs, ox, oy = self._cell_metrics()
         region = QRegion()
         for r, c, nr, nc in sprites.hit_rects(frame):
@@ -647,6 +653,8 @@ class MascotWindow(QWidget):
                 w.setVisible(w in visible)
         self.say_row.setVisible(mode == "say" and self._say_action is not None)
         self.status_others.setVisible(mode == "status" and bool(self._others))
+        if self.mode in ("input", "permission") and mode not in ("input", "permission"):
+            system.release_focus()               # the keyboard goes back to the app that had it
         self.mode = mode
         self._update_files_label()
         self.bubble.setFixedWidth(RESULT_W if mode == "result" else SAY_W if mode == "say" else BUBBLE_W)
@@ -682,7 +690,7 @@ class MascotWindow(QWidget):
         self._update_clip_chip()
         self._set_mode("input")
         self.raise_()
-        _force_foreground(int(self.winId()))
+        system.activate_window(self)
         self.activateWindow()
         self.edit.setFocus(Qt.OtherFocusReason)
         self.edit.selectAll()
@@ -759,7 +767,7 @@ class MascotWindow(QWidget):
         self._set_mode("permission")
         self.set_state("waiting")
         self.raise_()
-        _force_foreground(int(self.winId()))
+        system.activate_window(self)
         self.activateWindow()
         self.allow_btn.setFocus()
 
@@ -955,7 +963,7 @@ class MascotWindow(QWidget):
         walk.setEnabled(self.state == "idle" and self.mode is None)
         home = menu.addAction("Go home", self.go_home)
         home.setEnabled(self.state == "idle" and self.mode is None and (not self.on_home_screen() or abs((self._gx or 0) - self.home_x()) > 6))
-        menu.addAction("Hide (or hold the Copilot key)", self.toggle_mascot)
+        menu.addAction(f"Hide (or hold {self.key})", self.toggle_mascot)
         menu.addSeparator()
         menu.addAction("Open log folder", self.open_logs_requested.emit)
         menu.addAction("Edit settings file", self.edit_config_requested.emit)
@@ -1001,6 +1009,7 @@ class MascotWindow(QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
+        system.window_shown(self)
         self._gaze_timer.start()
         if self._hold is None and not self._anim.isActive():
             self._advance()
@@ -1194,6 +1203,7 @@ class MascotWindow(QWidget):
         pix = sprites.render(frame, gaze, max(1, round(self.scale * dpr)))
         pix.setDevicePixelRatio(dpr)
         self.sprite.setPixmap(pix)
+        self._painted = frame            # the mask follows what was drawn, or the hat gets cut off at the head
         self._update_mask()
 
     def _update_gaze(self) -> None:
@@ -1224,8 +1234,8 @@ class MascotWindow(QWidget):
                 self._paint(f)
 
     def look_at(self, x: int, y: int, seconds: float = 1.6) -> None:
-        """Glance at a point on screen, given in physical pixels (a window that just came to the front)."""
-        dpr = self.devicePixelRatioF()
+        """Glance at a point on screen, as the system reports it (a window that just came to the front)."""
+        dpr = self.devicePixelRatioF() if system.NATIVE_PIXELS else 1.0
         x, y = x / dpr, y / dpr
         c = self._face_center()
         dx, dy = x - c.x(), y - c.y()

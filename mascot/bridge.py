@@ -4,22 +4,26 @@ PermissionBridge: TCP on 127.0.0.1, random port, token-protected. The MCP
 permission tool connects, sends one JSON line (the tool call Claude wants to
 make) and waits for one JSON line back (allow or deny).
 
-ControlServer: a named pipe so a second `run.pyw --show` or `--ask "text"`
-reaches the running instance instead of starting another one.
+ControlServer: a named pipe (Windows) or a socket file in the data folder
+(macOS) so a second `run.pyw --show` or `--ask "text"` reaches the running
+instance instead of starting another one. The hook client in hook.py talks to
+it too, without Qt.
 """
 from __future__ import annotations
 
-import getpass
 import json
 import logging
+import os
 import secrets
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtNetwork import QHostAddress, QLocalServer, QLocalSocket, QTcpServer, QTcpSocket
 
+from . import config
+
 log = logging.getLogger(__name__)
 
-PIPE_NAME = f"ClaudeMascot-{getpass.getuser()}"
+PIPE_NAME = config.CONTROL_NAME
 
 
 class PermissionBridge(QObject):
@@ -77,6 +81,10 @@ class ControlServer(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._server = QLocalServer(self)
+        self._server.setSocketOptions(QLocalServer.UserAccessOption)
+        if not config.IS_WIN:
+            os.makedirs(os.path.dirname(PIPE_NAME), exist_ok=True)
+        # A socket file outlives a crash, so clear it. main() has pinged first: no running mascot is cut off by this.
         QLocalServer.removeServer(PIPE_NAME)
         if not self._server.listen(PIPE_NAME):
             raise RuntimeError("control pipe busy: " + self._server.errorString())
@@ -109,7 +117,7 @@ class ControlServer(QObject):
 
 
 def send_control(cmd: dict, timeout_ms: int = 1500) -> bool:
-    """Deliver a command to a running instance; False when none is running."""
+    """Deliver a command to a running instance; False when none is running. Works before a QApplication exists."""
     sock = QLocalSocket()
     sock.connectToServer(PIPE_NAME)
     if not sock.waitForConnected(timeout_ms):

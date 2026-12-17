@@ -1,0 +1,79 @@
+# Tests and builds the mascot on Windows and macOS. A tag "v*" also attaches both zips to that release.
+name: build
+
+on:
+  push:
+    branches: [main, mac]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Self-test (no screen)
+        run: python tools/selftest.py
+
+      - name: Smoke test (the real app, from source)
+        run: python tools/smoke.py --out smoke/source
+
+      - name: Build
+        run: |
+          python tools/make_icon.py
+          python -m PyInstaller --noconfirm --clean mascot.spec
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            ditto -c -k --keepParent dist/ClaudeMascot.app "dist/ClaudeMascot-macos-$(uname -m).zip"
+          else
+            (cd dist && 7z a -tzip ClaudeMascot-win64.zip ClaudeMascot > /dev/null)
+          fi
+          ls -la dist
+
+      - name: Smoke test (the built app)
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            python tools/smoke.py --out smoke/built --app dist/ClaudeMascot.app
+          else
+            python tools/smoke.py --out smoke/built --app dist/ClaudeMascot/ClaudeMascot.exe
+          fi
+
+      - name: Keep the pictures and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-${{ runner.os }}
+          path: smoke
+          if-no-files-found: ignore
+
+      - name: Keep the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ runner.os }}
+          path: dist/*.zip
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes || true
+          gh release upload "$GITHUB_REF_NAME" dist/*.zip --clobber

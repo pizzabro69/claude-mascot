@@ -11,10 +11,11 @@ hooks in ~/.claude/settings.json; nothing else in that file is touched.
 """
 from __future__ import annotations
 
-import getpass
 import json
 import os
 import sys
+
+from .config import CONTROL_NAME, IS_WIN
 
 EVENTS = ("UserPromptSubmit", "PreToolUse", "Notification", "Stop", "SessionEnd")
 SETTINGS_PATH = os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
@@ -32,10 +33,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not isinstance(event, dict) or not event:
         return 0
+    line = (json.dumps({"cmd": "app", "event": event}) + "\n").encode("utf-8")
     try:
-        with open(rf"\\.\pipe\ClaudeMascot-{getpass.getuser()}", "r+b", buffering=0) as pipe:
-            pipe.write((json.dumps({"cmd": "app", "event": event}) + "\n").encode("utf-8"))
-            pipe.read(3)                      # "ok\n": the mascot has it
+        if IS_WIN:
+            with open(rf"\\.\pipe\{CONTROL_NAME}", "r+b", buffering=0) as pipe:
+                pipe.write(line)
+                pipe.read(3)                  # "ok\n": the mascot has it
+        else:
+            import socket
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(3)
+                sock.connect(CONTROL_NAME)
+                sock.sendall(line)
+                sock.recv(3)
     except OSError:
         pass                                  # no mascot running: nothing to do
     return 0
@@ -44,12 +54,11 @@ def main(argv: list[str] | None = None) -> int:
 # -- the hooks in ~/.claude/settings.json ----------------------------------------------
 
 def hook_command() -> tuple[str, list[str]]:
-    """What Claude Code should run on each event: the exe, or pythonw with run.pyw."""
+    """What Claude Code should run on each event: the app itself, or Python (pythonw on Windows) with run.pyw."""
     if getattr(sys, "frozen", False):
         return sys.executable, ["--hook"]
-    exe_dir = os.path.dirname(sys.executable)
-    pythonw = os.path.join(exe_dir, "pythonw.exe")
-    python = pythonw if os.path.exists(pythonw) else sys.executable
+    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    python = pythonw if IS_WIN and os.path.exists(pythonw) else sys.executable
     run = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run.pyw")
     return python, [run, "--hook"]
 

@@ -7,8 +7,12 @@ $py = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
 if (-not (Test-Path $py)) { $py = "python" }
 & $py -m pip install -q -r requirements-dev.txt
 & $py tools\make_icon.py
+# PyInstaller reports its progress on stderr; with "Stop", PowerShell 5.1 takes that for an error when it is redirected.
+$ErrorActionPreference = "Continue"
 & $py -m PyInstaller --noconfirm --clean mascot.spec
-if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+$built = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
+if ($built -ne 0) { throw "PyInstaller failed" }
 $zip = Join-Path $PSScriptRoot "dist\ClaudeMascot-win64.zip"
 Remove-Item $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $PSScriptRoot "dist\ClaudeMascot") -DestinationPath $zip

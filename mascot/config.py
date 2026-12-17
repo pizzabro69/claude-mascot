@@ -1,26 +1,66 @@
-"""Settings live in %LOCALAPPDATA%\\ClaudeMascot\\config.json; edit the file to change them."""
+"""Settings live in config.json in the data folder; edit the file to change them.
+
+The data folder is %LOCALAPPDATA%\\ClaudeMascot on Windows and
+~/Library/Application Support/ClaudeMascot on macOS. Standard library only:
+the hook client imports this and has to start fast.
+"""
 from __future__ import annotations
 
+import getpass
+import hashlib
 import json
 import logging
 import os
+import sys
 
 APP_NAME = "ClaudeMascot"
-DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), APP_NAME)
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+HOME = os.path.expanduser("~")
+
+
+def _data_dir() -> str:
+    override = os.environ.get("CLAUDE_MASCOT_DATA")      # a second, separate instance (tests)
+    if override:
+        return os.path.abspath(override)
+    if IS_WIN:
+        return os.path.join(os.environ.get("LOCALAPPDATA", HOME), APP_NAME)
+    if IS_MAC:
+        return os.path.join(HOME, "Library", "Application Support", APP_NAME)
+    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local", "share"), APP_NAME)
+
+
+def _control_name() -> str:
+    """Where a running mascot listens: a named pipe on Windows, a socket file in the data folder elsewhere."""
+    if not IS_WIN:
+        path = os.path.join(DATA_DIR, "control.sock")
+        if len(path.encode("utf-8")) > 100:          # a socket's path has to fit in 104 bytes on a Mac
+            path = f"/tmp/{APP_NAME}-{os.getuid()}-{hashlib.sha1(DATA_DIR.encode('utf-8')).hexdigest()[:8]}.sock"
+        return path
+    name = f"{APP_NAME}-{getpass.getuser()}"
+    if os.environ.get("CLAUDE_MASCOT_DATA"):
+        name += "-" + hashlib.sha1(DATA_DIR.lower().encode("utf-8")).hexdigest()[:8]
+    return name
+
+
+DATA_DIR = _data_dir()
 LOG_DIR = os.path.join(DATA_DIR, "logs")
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
+CONTROL_NAME = _control_name()
 
 DEFAULTS: dict = {
-    # Where the Claude Code CLI lives (installed by https://claude.ai/install.ps1).
-    "claude_path": os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe"),
+    # Where the Claude Code CLI lives (its installer puts it in ~/.local/bin); found by itself on the first start.
+    "claude_path": os.path.join(HOME, ".local", "bin", "claude.exe" if IS_WIN else "claude"),
     # Folder every task starts in. Claude can still reach the whole machine from there.
-    "cwd": os.path.expanduser("~"),
+    "cwd": HOME,
     # "" = the CLI's default model; or an alias such as "sonnet" / "opus" (faster).
     "model": "",
     # "ask": the mascot waves and asks before a risky tool runs. "auto": never asks.
     "permissions": "ask",
-    # "copilot" = the Copilot key, or a combo such as "ctrl+alt+space" / "win+c".
-    "hotkey": "copilot",       # one key or several, comma-separated: "copilot, apps" (apps = the menu key by right Ctrl)
+    # Windows: "copilot" = the Copilot key, or a combo such as "ctrl+alt+space" / "win+c"; one key or several,
+    # comma-separated: "copilot, apps" (apps = the menu key by right Ctrl).
+    # macOS: a combo with at least one of ctrl, alt (option), shift, cmd, or a bare function key: "ctrl+alt+c", "f13".
+    "hotkey": "ctrl+alt+c" if IS_MAC else "copilot",
     # Pixel size of the mascot (the canvas is 28x20 cells).
     "scale": 5,
     # Bottom-right corner of the mascot on screen; filled in after you drag it.
@@ -37,7 +77,7 @@ DEFAULTS: dict = {
     # Buddy behaviour. sleep_after_s: fall asleep after this long without any keyboard or
     # mouse input (0 = never). hide_when_fullscreen: dive out of the way while a fullscreen
     # game or video is in front. chatter: occasional remarks in a small bubble.
-    # stroll: wander a little along the taskbar now and then.
+    # stroll: wander a little along the taskbar (the Dock on a Mac) now and then.
     "sleep_after_s": 300,
     "hide_when_fullscreen": True,
     "watch_clipboard": True,
@@ -59,7 +99,7 @@ DEFAULTS: dict = {
     "open_in_app": "done",
     "services_interval_s": 90,
     "system_prompt": (
-        "You were started from a tiny desktop assistant bubble on the person's Windows PC. "
+        "You were started from a tiny desktop assistant bubble on the person's " + ("Mac" if IS_MAC else "Windows PC" if IS_WIN else "computer") + ". "
         "Do the task directly; nobody can answer questions while you work. "
         "Keep the final answer short, a few lines of plain text or simple Markdown, "
         "unless the task truly needs more."

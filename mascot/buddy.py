@@ -24,7 +24,8 @@ from datetime import date, datetime
 from PySide6.QtCore import QObject, QRect, QTimer
 from PySide6.QtGui import QGuiApplication
 
-from . import config, holidays
+from . import config, holidays, system
+from .hotkey import DEFAULT as DEFAULT_HOTKEY, key_name
 from .services import ServiceWatcher
 
 log = logging.getLogger(__name__)
@@ -32,10 +33,13 @@ log = logging.getLogger(__name__)
 OWN_EXES = {"pythonw.exe", "python.exe"}
 BROWSERS = ("chrome", "opera", "firefox", "msedge", "brave", "vivaldi", "zen", "librewolf", "arc")
 
-# exe name prefix -> what the mascot says when that game comes to the front
+# In the lines below {key} is the hotkey in a sentence ("the Copilot key", "⌃⌥C"), {Key} the same at the start
+# of one, {bar} the taskbar or the Dock, {cwd} the folder tasks start in. Buddy._t() fills them in.
+
+# app name prefix -> what the mascot says when that game comes to the front
 GAME_LINES = {
     "robloxplayerbeta": "Roblox! Try not to get banned.",
-    "robloxstudio": "Studio time. Need a script? Copilot key.",
+    "robloxstudio": "Studio time. Need a script? {Key}.",
     "gta": "GTA 6. Finally. Go.",
     "helldivers": "For Super Earth! o7",
     "eso64": "Tank up. Taunt everything.",
@@ -61,7 +65,7 @@ APP_LINES = {
     "discord": "Discord. Tell them the mascot says hi.",
 }
 
-# what the person is doing, from the exe in front: scene name -> exe name prefixes
+# what the person is doing, from the app in front: scene name -> name prefixes (exe names without ".exe")
 SCENE_EXES = (
     ("watching", ("vlc", "mpc-hc", "mpc-be", "mpv", "kodi", "jellyfinmediaplayer", "potplayer", "wmplayer", "video.ui", "netflix")),
     ("meeting", ("zoom", "ms-teams", "msteams")),
@@ -91,12 +95,35 @@ TITLE_SCENES = (
     ("reading", ("wikipedia", ".pdf", "docs.google", "medium", "reddit", "wiki", "documentation", "readme")),
 )
 
+if system.NAME == "mac":
+    # There the name is the app's own, lower-case and without spaces: "Google Chrome" -> "googlechrome".
+    BROWSERS += ("googlechrome", "safari", "microsoftedge", "chromium", "duckduckgo", "orion")
+    _MAC_SCENES = {
+        "watching": ("quicktimeplayer", "tv", "iina", "infuse", "plex", "elmediaplayer"),
+        "meeting": ("microsoftteams", "facetime", "webex"),
+        "chatting": ("messages",),
+        "coding": ("terminal", "iterm", "warp", "ghostty", "kitty", "alacritty", "wezterm", "xcode", "zed", "nova",
+                   "textmate", "bbedit", "intellij", "androidstudio", "sublimetext"),
+        "reading": ("preview", "books", "notes", "pages", "microsoftword", "adobeacrobat", "textedit", "skim"),
+        "creative": ("finalcut", "logicpro", "garageband", "pixelmator", "adobe", "sketch", "procreate", "imovie",
+                     "keynote", "photos"),
+        "spreadsheet": ("numbers", "microsoftexcel"),
+        "mail": ("mail", "microsoftoutlook", "spark", "mimestream"),
+        "settings": ("systempreferences", "activitymonitor", "console", "diskutility"),
+        "explorer": ("finder",),
+        "music": ("music",),
+    }
+    SCENE_EXES = tuple((sc, prefixes + _MAC_SCENES.pop(sc, ())) for sc, prefixes in SCENE_EXES) + tuple(_MAC_SCENES.items())
+    GAME_LINES["roblox"] = GAME_LINES["robloxplayerbeta"]      # one app there, "Roblox"; Studio is "RobloxStudio"
+    GAME_LINES["counter-strike"] = GAME_LINES["cs2"]
+    APP_LINES["xcode"] = "Xcode. May your build succeed on the first try."
+
 TIPS = (
-    "Copilot key. Any time.",
+    "{Key}. Any time.",
     "Drop a file on me and I'll look at it.",
-    "Hold the Copilot key and I'll get out of your way.",
+    "Hold {key} and I'll get out of your way.",
     "Right-click me. I have a menu. I'm fancy.",
-    "I run tasks in Documents\\home unless you say otherwise.",
+    "I run tasks in {cwd} unless you say otherwise.",
     "Copy something, then ask me about it. I'll offer it.",
     "Press ↑ in my bubble to reuse a question.",
     "'Allow everything for this task' saves clicks on long jobs.",
@@ -147,7 +174,7 @@ def _hour_line(hour: int) -> str | None:
     if 5 <= hour < 9:
         return "Morning. Coffee first, tasks second."
     if 12 <= hour < 14:
-        return "Lunch? I'll keep the taskbar warm."
+        return "Lunch? I'll keep the {bar} warm."
     if 22 <= hour < 24:
         return "Getting late. I don't mind, I'm nocturnal."
     return None
@@ -258,6 +285,17 @@ class Buddy(QObject):
         """May a window be brought to the front now? Not over a game, a call, or a fullscreen window on this screen."""
         return not self._fullscreen and self._scene not in ("gaming", "meeting")
 
+    def _t(self, text: str) -> str:
+        """Fill in what a line calls the hotkey, the taskbar and the task folder on this machine."""
+        if "{" not in text:
+            return text
+        spec = self.cfg.get("hotkey") or DEFAULT_HOTKEY
+        cwd = os.path.abspath(os.path.expanduser(str(self.cfg.get("cwd") or "~")))
+        home = os.path.expanduser("~")
+        where = "your home folder" if cwd == home else os.path.relpath(cwd, home) if cwd.startswith(home + os.sep) else cwd
+        return (text.replace("{key}", key_name(spec)).replace("{Key}", key_name(spec, article=False))
+                .replace("{bar}", system.BAR).replace("{cwd}", where))
+
     # -- scenes: what the person is doing ---------------------------------------------
 
     def _scene_for(self, exe: str, title: str) -> str | None:
@@ -270,8 +308,8 @@ class Buddy(QObject):
         if name.startswith(BROWSERS):
             t = title.lower()
             return next((sc for sc, words in TITLE_SCENES if any(w in t for w in words)), None)
-        if name.startswith("spotify"):
-            return "music" if self._media else None
+        if name.startswith("spotify"):           # open is not playing: only where the title names the song can we tell
+            return "music" if self._media or not system.MEDIA_TITLES else None
         return next((sc for sc, prefixes in SCENE_EXES if any(name.startswith(p) for p in prefixes)), None)
 
     def _desired_scene(self) -> tuple[str | None, QRect | None]:
@@ -314,7 +352,7 @@ class Buddy(QObject):
 
     def _hello(self) -> None:
         if self._free():
-            self.window.say("Hi! Tap the Copilot key to ask me something, hold it to hide me.", 8000)
+            self.window.say(self._t("Hi! Tap {key} to ask me something, hold it to hide me."), 8000)
 
     def _on_fullscreen(self, on: bool, monitor: QRect) -> None:
         """A fullscreen window on the mascot's screen: move to another monitor, or hide if there is none."""
@@ -352,7 +390,7 @@ class Buddy(QObject):
             if line and name.startswith(prefix):
                 if self._cooled("game:" + prefix, 30 * 60) and self._free():
                     self.window.play("cheer")
-                    QTimer.singleShot(900, lambda: self.window.say(line))
+                    QTimer.singleShot(900, lambda: self.window.say(self._t(line)))
                 return
         if not self.cfg.get("chatter", True):
             return
@@ -388,7 +426,7 @@ class Buddy(QObject):
         hour = datetime.now().hour
         if seconds >= 3 * 3600:
             if 4 <= hour < 11:
-                text = f"Good morning! You were gone {_away_text(seconds)}. Copilot key when you're ready."
+                text = f"Good morning! You were gone {_away_text(seconds)}. {self._t('{Key}')} when you're ready."
             else:
                 text = f"Welcome back! {_away_text(seconds)} away. I napped the whole time."
         elif random.random() < 0.5:
@@ -439,7 +477,7 @@ class Buddy(QObject):
             return
         line = _hour_line(datetime.now().hour) if random.random() < 0.4 else None
         self.window.play("hmm")
-        QTimer.singleShot(700, lambda: self.window.say(line or random.choice(TIPS)))
+        QTimer.singleShot(700, lambda: self.window.say(self._t(line or random.choice(TIPS))))
 
     def _wander(self) -> None:
         """Dash somewhere else along the taskbar: only when you are around but not in the middle of something."""

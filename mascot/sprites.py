@@ -514,13 +514,14 @@ def icon() -> QIcon:
     return ic
 
 
-def save_icon(path: str) -> None:
+def save_icon(path: str, size: int = 256, margin: float = 0.0) -> None:
+    """The body on a transparent square: .ico for Windows shortcuts, .png for the Mac app's icon (with a margin)."""
     r, c, nr, nc = BODY_RECT
-    s = 256 // nc
+    s = int(size * (1 - 2 * margin)) // nc
     body = render(Frame(), (0, 0), s).copy(c * s, r * s, nc * s, nr * s).toImage()
-    img = QImage(256, 256, QImage.Format_ARGB32_Premultiplied)
+    img = QImage(size, size, QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)
     p = QPainter(img)
-    p.drawImage((256 - body.width()) // 2, (256 - body.height()) // 2, body)
+    p.drawImage((size - body.width()) // 2, (size - body.height()) // 2, body)
     p.end()
-    img.save(path, "ICO")
+    img.save(path, "PNG" if path.lower().endswith(".png") else "ICO")
